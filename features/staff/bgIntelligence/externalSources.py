@@ -30,6 +30,10 @@ class ExternalScanResult:
     error: Optional[str] = None
 
 
+# Identify Jane to try and avoid common bot filter trigger.
+_userAgent = "Jane-Clanker/1.0 (Discord bot; background checks)"
+
+
 def _cfg(configModule: Any, name: str, default: Any) -> Any:
     return getattr(configModule, name, default)
 
@@ -80,6 +84,20 @@ def _sourceDetail(result: ExternalSourceResult) -> dict[str, Any]:
     }
 
 
+def _httpErrorText(status: int, headers: Any, text: str) -> str:
+    body = str(text or "").strip()
+    challenged = str((headers or {}).get("cf-mitigated") or "").strip().lower() == "challenge"
+    looksLikeHtml = body[:200].lower().lstrip().startswith(("<!doctype", "<html"))
+    if challenged or (looksLikeHtml and "just a moment" in body[:2000].lower()):
+        return (
+            f"HTTP {status}: blocked by the source's Cloudflare bot check before reaching its API. "
+            "Jane's host needs to be allowlisted by the source."
+        )
+    if looksLikeHtml:
+        return f"HTTP {status}: the source returned an HTML error page instead of an API response."
+    return f"HTTP {status}: {body[:300]}"
+
+
 async def _requestJson(
     session: aiohttp.ClientSession,
     url: str,
@@ -88,13 +106,14 @@ async def _requestJson(
     timeoutSec: int,
 ) -> tuple[int, Any, Optional[str]]:
     timeout = aiohttp.ClientTimeout(total=max(2, int(timeoutSec or 10)))
+    headers = {"User-Agent": _userAgent, **headers}
     try:
         async with session.get(url, headers=headers, timeout=timeout) as response:
             text = await response.text()
             if response.status in {204, 404}:
                 return response.status, None, None
             if response.status >= 400:
-                return response.status, None, f"HTTP {response.status}: {text[:300]}"
+                return response.status, None, _httpErrorText(response.status, response.headers, text)
             try:
                 return response.status, await response.json(content_type=None), None
             except Exception as exc:
@@ -103,6 +122,9 @@ async def _requestJson(
         return 0, None, "Request timed out."
     except aiohttp.ClientError as exc:
         return 0, None, str(exc)
+
+
+_taseGuildLimit = 25
 
 
 def _pickTaseUserRecord(payload: Any, discordUserId: int) -> dict[str, Any]:
@@ -197,6 +219,7 @@ def _normalizeTasePayload(payload: Any, discordUserId: int) -> tuple[list[dict[s
             "lastSeen": summary["lastSeen"],
             "typeNames": typeNames[:10],
             "topGuilds": topGuilds[:5],
+            "guilds": topGuilds[:_taseGuildLimit],
         }
     ], summary
 
@@ -359,6 +382,7 @@ rotectorActionableFlagTypes = frozenset({1, 2})
 _rotectorMatchFlagTypes = frozenset({1, 2, 4, 5, 6})
 _rotectorReasonLimit = 6
 _rotectorEvidenceLimit = 6
+_rotectorGuildLimit = 10
 
 
 def _isoDate(epochSeconds: int) -> str:
@@ -474,6 +498,17 @@ def _compactRotectorEvidence(item: Any) -> Optional[str]:
     return None
 
 
+def _compactRotectorGuild(item: dict[str, Any]) -> dict[str, Any]:
+    # Sanitized name only. the live server name is never kept.
+    return {
+        "safeName": str(item.get("safeName") or "").strip() or "Tracked server",
+        "types": [str(value).strip() for value in list(item.get("types") or []) if str(value).strip()][:3],
+        "joinedAt": _safeInt(item.get("joinedAt")) or None,
+        "firstSeen": _safeInt(item.get("firstSeen")) or None,
+        "lastSeen": _safeInt(item.get("lastSeen")) or None,
+    }
+
+
 def _compactRotectorReason(reason: dict[str, Any]) -> dict[str, Any]:
     # Flags sorted worst -> least worst
     detectors: list[str] = []
@@ -494,6 +529,11 @@ def _compactRotectorReason(reason: dict[str, Any]) -> dict[str, Any]:
             evidence.append(line)
         if len(evidence) >= _rotectorEvidenceLimit:
             break
+    guilds = [
+        _compactRotectorGuild(item)
+        for item in list(reason.get("evidence") or [])
+        if isinstance(item, dict) and str(item.get("kind") or "").strip() == "discordGuild"
+    ][:_rotectorGuildLimit]
     reasonType = str(reason.get("type") or "").strip()
     return {
         "type": reasonType,
@@ -501,6 +541,7 @@ def _compactRotectorReason(reason: dict[str, Any]) -> dict[str, Any]:
         "detectors": detectors[:5],
         "summaries": summaries[:3],
         "evidence": evidence,
+        "guilds": guilds,
     }
 
 

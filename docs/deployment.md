@@ -36,6 +36,20 @@ Fill in `.env`, check the server IDs in `config.py`, then give her a test start:
 
 Run Jane as a normal service account that owns the repo and runtime files. She does not need root, and giving a Discord bot root would be a fairly exciting way to learn that lesson.
 
+## pm2
+
+If the server already runs other bots under pm2, run Jane there too so `pm2 ls` lists every bot. The repo includes `ecosystem.config.cjs`, which uses the `.venv` beside `bot.py`. As the service account, run:
+
+```bash
+pm2 start ecosystem.config.cjs
+pm2 save
+pm2 logs jane
+```
+
+The file sets `JANE_SUPERVISOR_MANAGED=1`, so Jane hands intentional restarts back to pm2. She stops with `SIGTERM` and gets 45 seconds to shut down cleanly. A clean exit (code 0) leaves her stopped. For pm2 to bring her back after a reboot, run `pm2 startup` once for the service account.
+
+Pick pm2 or systemd, never both. A second copy fails on the single-instance lock and ends up in a restart loop.
+
 ## systemd
 
 A small unit is enough. Adjust the user and `/opt/jane-clanker` paths to match the server:

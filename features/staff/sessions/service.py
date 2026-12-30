@@ -3,7 +3,6 @@ import json
 from typing import Optional, List, Dict
 from db.sqlite import fetchOne, fetchAll, execute, executeReturnId, executeMany, runWriteTransaction
 from features.staff.sessions.bgBuckets import adultBgReviewBucket, minorBgReviewBucket, normalizeBgReviewBucket
-from features.staff.sessions.Roblox import roverIdentity
 
 
 def _jsonArray(value) -> str:
@@ -18,23 +17,6 @@ def hashPassword(password: str) -> str:
     # simple SHA256; good enough for this use
     return hashlib.sha256(password.encode("utf-8")).hexdigest()
 
-
-async def _rememberRobloxIdentityFromScan(
-    userId: int,
-    robloxUserId: Optional[int],
-    robloxUsername: Optional[str],
-    *,
-    source: str,
-) -> None:
-    if int(userId or 0) <= 0 or not str(robloxUsername or "").strip():
-        return
-    await roverIdentity.rememberKnownRobloxIdentity(
-        int(userId),
-        str(robloxUsername or "").strip(),
-        robloxId=robloxUserId,
-        source=source,
-        confidence=90 if robloxUserId else 75,
-    )
 
 async def createSession(
     guildId: int,
@@ -689,12 +671,6 @@ async def setRobloxGroupScan(
             userId,
         ),
     )
-    await _rememberRobloxIdentityFromScan(
-        userId,
-        robloxUserId,
-        robloxUsername,
-        source="session-group-scan",
-    )
 
 async def setRobloxInventoryScan(
     sessionId: int,
@@ -721,12 +697,6 @@ async def setRobloxInventoryScan(
         """,
         (itemsJson, flaggedJson, status, error, flagged, robloxUserId, robloxUsername, sessionId, userId),
     )
-    await _rememberRobloxIdentityFromScan(
-        userId,
-        robloxUserId,
-        robloxUsername,
-        source="session-inventory-scan",
-    )
 
 async def setRobloxBadgeScan(
     sessionId: int,
@@ -751,12 +721,6 @@ async def setRobloxBadgeScan(
         """,
         (flaggedJson, status, error, flagged, robloxUserId, robloxUsername, sessionId, userId),
     )
-    await _rememberRobloxIdentityFromScan(
-        userId,
-        robloxUserId,
-        robloxUsername,
-        source="session-badge-scan",
-    )
 
 async def setRobloxOutfitScan(
     sessionId: int,
@@ -778,10 +742,4 @@ async def setRobloxOutfitScan(
         WHERE sessionId = ? AND userId = ?
         """,
         (outfitsJson, status, error, robloxUserId, robloxUsername, sessionId, userId),
-    )
-    await _rememberRobloxIdentityFromScan(
-        userId,
-        robloxUserId,
-        robloxUsername,
-        source="session-outfit-scan",
     )

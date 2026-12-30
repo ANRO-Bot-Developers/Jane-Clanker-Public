@@ -21,6 +21,7 @@ from silly import cookieCog
 
 
 _skinMentionRegex = re.compile(r"^<@!?(\d+)>$")
+_roleMentionRegex = re.compile(r"^<@&(\d+)>$")
 _janeGreetingRegex = re.compile(r"\b(hi|hello)\b", re.IGNORECASE)
 _americaYaRegex = re.compile(r"\bamerica\W*ya\b", re.IGNORECASE)
 _halloEverynyanRegex = re.compile(r"\bhallo\W*everynyan\b", re.IGNORECASE)
@@ -33,6 +34,7 @@ _auraRegex = re.compile(r"\b(how much aura do you have|do you have aura|what amo
 _furryQueryRegex = re.compile(r"\bis\s+<@!?(\d+)>\s+a\s+furry\b", re.IGNORECASE)
 _whoIsFurryRegex = re.compile(r"\bwho(?:'s| is)\s+a\s+furry\b", re.IGNORECASE)
 _notAFurryRegex = re.compile(r"\bi\s*'?\s*m\s+not\s+a\s+furry\b", re.IGNORECASE)
+_stimmerWordRegex = re.compile(r"\bstimmer\b", re.IGNORECASE)
 
 _americaYaUserIds = {
     768228862684299265,
@@ -45,6 +47,17 @@ _hampterUserIds = {
     1086979130572165231,
 }
 _hampterGifUrl = "https://cdn.discordapp.com/attachments/1233638887532920875/1297368325839654943/togif.gif?ex=69ae1fe8&is=69acce68&hm=fc09e5f5f23c4fcb62019c10979ce3920de078e3aeb03528ed1853a09338707d&"
+
+_pawsAtYouUserIds = {
+    791481412024926239,
+}
+_pawsAtYouGifPath = Path(__file__).resolve().parent / "assets" / "pawsAtYou.gif"
+
+_bombUserIds = {
+    868857578879336468,
+}
+_bombRegex = re.compile(r"\bbombs?\b", re.IGNORECASE)
+_bombGifPath = Path(__file__).resolve().parent / "assets" / "sonicAndTailsDancing.gif"
 
 _halloEverynyanUserIds = {
     1086979130572165231,
@@ -71,20 +84,16 @@ _momUserId = 331660652672319488
 _bumUserId = 952282215033745448
 _furryUserId = 764302305368735748
 _notAFurryUserIds = {_furryUserId}
+_stimmerWordUserIds = {479079015634960384}
 _janeGreetingBlacklistedUserIds = {
     1220034130805260288,
 }
 _janeUserId = 1463176057422217348
-_skinCooldownBypassRoleIds = normalization.normalizeIntSet(getattr(config, "skinCooldownBypassRoleIds", []))
+# Users who can never be killed or skinned, individually or as part of a role.
+_protectedUserIds = {277953377449541634}
+_protectedRefusalText = "Nice try. That one's untouchable."
 _skinAllowedUserIds = normalization.normalizeIntSet(getattr(config, "skinAllowedUserIds", []))
-_skinOneMinuteCooldownRoleIds = normalization.normalizeIntSet(
-    getattr(config, "skinOneMinuteCooldownRoleIds", [1451056189625602341])
-)
-_skinDoubleCooldownRoleIds = normalization.normalizeIntSet(
-    getattr(config, "skinDoubleCooldownRoleIds", [1432967050082385982])
-)
 
-_skinCommandNextAllowedAtByUser: dict[int, datetime] = {}
 _janeGreetingNextAllowedAtByUser: dict[int, datetime] = {}
 _recipeMapCache: dict[str, tuple[str, str]] | None = None
 _killQuotes = [
@@ -128,25 +137,6 @@ async def _getMemberById(guild: discord.Guild, userId: int) -> discord.Member | 
         return await guild.fetch_member(int(userId))
     except (discord.NotFound, discord.Forbidden, discord.HTTPException):
         return None
-
-
-def _skinCooldownSec() -> int:
-    return max(0, int(getattr(config, "skinCommandCooldownSec", 300) or 300))
-
-
-def _skinCooldownSecForMember(member: discord.Member) -> int:
-    cooldownSec = 60 if any(int(role.id) in _skinOneMinuteCooldownRoleIds for role in member.roles) else _skinCooldownSec()
-    if any(int(role.id) in _skinDoubleCooldownRoleIds for role in member.roles):
-        cooldownSec *= 2
-    return cooldownSec
-
-
-def _isSkinCooldownBypassed(member: discord.Member) -> bool:
-    if int(member.id) == _momUserId:
-        return True
-    if any(int(role.id) in _skinCooldownBypassRoleIds for role in member.roles):
-        return True
-    return bool(member.guild_permissions.administrator)
 
 
 def _janeGreetingCooldownSec() -> int:
@@ -269,8 +259,20 @@ def _isPerishTrigger(content: str) -> bool:
     return _normalizeText(str(content or "")) == "perish"
 
 
+def _isPawsAtYouTrigger(content: str) -> bool:
+    return _normalizeText(str(content or "")) == "pawsatyou"
+
+
 def _isNotAFurryTrigger(content: str) -> bool:
     return bool(_notAFurryRegex.search(str(content or "")))
+
+
+def _isBombTrigger(content: str) -> bool:
+    return bool(_bombRegex.search(str(content or "")))
+
+
+def _isStimmerWordTrigger(content: str) -> bool:
+    return bool(_stimmerWordRegex.search(str(content or "")))
 
 
 _DirectSillyResponse = tuple[set[int], Callable[[str], bool], str]
@@ -282,6 +284,11 @@ _directSillyResponses: tuple[_DirectSillyResponse, ...] = (
     (_tanabataTreeUserIds, _isTanabataTreeTrigger, _tanabataTreeGifUrl),
     (_perishUserIds, _isPerishTrigger, _perishGifUrl),
     (_notAFurryUserIds, _isNotAFurryTrigger, "yeah sure"),
+    (
+        _stimmerWordUserIds,
+        _isStimmerWordTrigger,
+        "You literally bombed a major ANRO event as a gubby.",
+    ),
 )
 
 
@@ -441,7 +448,9 @@ def buildKillOutcome(actor: discord.Member, target: discord.Member | None) -> Si
     if not runtimePermissions.hasMiddleHighRankRole(actor):
         return SillyOutcome(text="Only MR/HR roles can use kill.", ephemeral=True)
     if target is None:
-        return SillyOutcome(text="Usage: `/kill` or `@Jane kill @user`", ephemeral=True)
+        return SillyOutcome(text="Usage: `/kill` or `@Jane kill @user` (HRs/bot devs: `@role`)", ephemeral=True)
+    if int(target.id) in _protectedUserIds:
+        return SillyOutcome(text=_protectedRefusalText)
 
     nowUtc = datetime.now(timezone.utc)
     scheduledAt = nowUtc + timedelta(seconds=random.randint(60, 3600))
@@ -466,25 +475,14 @@ def buildSkinOutcome(
     if int(actor.id) not in _skinAllowedUserIds and not hasSkinPermission(actor):
         return SillyOutcome(text="You do not have permission to skin users.", ephemeral=True)
 
-    if not _isSkinCooldownBypassed(actor):
-        nowUtc = datetime.now(timezone.utc)
-        _pruneCooldownMap(_skinCommandNextAllowedAtByUser, nowUtc)
-        nextAllowedAt = _skinCommandNextAllowedAtByUser.get(int(actor.id))
-        if nextAllowedAt and nextAllowedAt > nowUtc:
-            remainingSec = max(1, int((nextAllowedAt - nowUtc).total_seconds()))
-            mins, secs = divmod(remainingSec, 60)
-            waitText = f"{mins}m {secs:02d}s" if mins > 0 else f"{secs}s"
-            return SillyOutcome(text=f"You're on cooldown for skin. Try again in {waitText}.", ephemeral=True)
-        cooldownSec = _skinCooldownSecForMember(actor)
-        if cooldownSec > 0:
-            _skinCommandNextAllowedAtByUser[int(actor.id)] = nowUtc + timedelta(seconds=cooldownSec)
-
     if target is None:
-        return SillyOutcome(text="Usage: `/skin` or `@Jane skin username`", ephemeral=True)
+        return SillyOutcome(text="Usage: `/skin` or `@Jane skin username` (HRs/bot devs: `@role`)", ephemeral=True)
     if bool(getattr(target, "bot", False)) or bool(getattr(target, "system", False)):
         return SillyOutcome(text="I can't skin bots or app accounts.")
     if int(target.id) == _janeUserId:
         return SillyOutcome(text="why would i skin myself????")
+    if int(target.id) in _protectedUserIds:
+        return SillyOutcome(text=_protectedRefusalText)
     if int(target.id) == _momUserId:
         return SillyOutcome(text="That's my mom, dude :woman_standing:")
     if int(target.id) == _unknownUserId:
@@ -507,6 +505,122 @@ def buildSkinOutcome(
     return SillyOutcome(embed=embed)
 
 
+_massTargetListLimit = 50
+
+
+def hasMassTargetPermission(actor: discord.Member) -> bool:
+    """HRs, head bot developers and approved admins may kill/skin an entire role."""
+    if runtimePermissions.hasApprovedAdminOverride(actor):
+        return True
+    devIds = normalization.normalizeIntSet(getattr(config, "headDeveloperUserIds", []))
+    if int(actor.id) in devIds:
+        return True
+    hrRoleId = runtimePermissions.toPositiveInt(getattr(config, "highRankRoleId", 0))
+    return hrRoleId > 0 and runtimePermissions.hasAnyRole(actor, {hrRoleId})
+
+
+def _formatVictimList(victims: list[discord.Member]) -> str:
+    shown = victims[:_massTargetListLimit]
+    text = ", ".join(member.mention for member in shown)
+    extra = len(victims) - len(shown)
+    if extra > 0:
+        text += f" **+{extra} more**"
+    return text
+
+
+def _massVictims(role: discord.Role, *, excludedIds: set[int]) -> list[discord.Member]:
+    return [
+        member
+        for member in list(getattr(role, "members", []) or [])
+        if not bool(getattr(member, "bot", False))
+        and not bool(getattr(member, "system", False))
+        and int(member.id) not in excludedIds
+        and int(member.id) not in _protectedUserIds
+    ]
+
+
+def _massRefusal(actor: discord.Member, role: discord.Role, verb: str) -> SillyOutcome | None:
+    if not hasMassTargetPermission(actor):
+        return SillyOutcome(text=f"Only HRs and bot developers can mass {verb}.", ephemeral=True)
+    if bool(getattr(role, "is_default", lambda: False)()):
+        return SillyOutcome(text=f"I'm not going to {verb} the entire server.", ephemeral=True)
+    return None
+
+
+def buildMassKillOutcome(actor: discord.Member, role: discord.Role) -> SillyOutcome:
+    refusal = _massRefusal(actor, role, "kill")
+    if refusal is not None:
+        return refusal
+    victims = _massVictims(role, excludedIds={_janeUserId})
+    if not victims:
+        return SillyOutcome(text=f"Nobody in **{role.name}** to execute.", ephemeral=True)
+
+    nowUtc = datetime.now(timezone.utc)
+    scheduledAt = nowUtc + timedelta(seconds=random.randint(60, 3600))
+    timestampText = f"<t:{int(scheduledAt.timestamp())}:R>"
+    quote = random.choice(_killQuotes).format(target=f"Everyone in {role.mention}")
+    embed = discord.Embed(
+        title="Mass Execution Scheduled",
+        description=(
+            f"**{quote}**\n\n"
+            f"**Condemned ({len(victims)}):** {_formatVictimList(victims)}\n\n"
+            f"-# The mass execution takes place {timestampText}."
+        ),
+        color=discord.Color.orange(),
+        timestamp=nowUtc,
+    )
+    embed.set_footer(text=f"Command used by {actor.display_name}")
+    return SillyOutcome(embed=embed)
+
+
+def buildMassSkinOutcome(actor: discord.Member, role: discord.Role) -> SillyOutcome:
+    refusal = _massRefusal(actor, role, "skin")
+    if refusal is not None:
+        return refusal
+    victims = _massVictims(role, excludedIds={_janeUserId, _momUserId})
+    if not victims:
+        return SillyOutcome(text=f"Nobody in **{role.name}** to skin.", ephemeral=True)
+
+    jokes = [
+        f"Everyone in {role.mention} has been skinned. What a bunch of bums.",
+        f"{actor.mention} skinned all of {role.mention}. Tragic.",
+        f"Skinning complete: {role.mention} has collectively entered the leather era.",
+        f"{role.mention} has been skinned. Somebody alert ANRO dermatology, all of it.",
+    ]
+    embed = discord.Embed(
+        title="Mass skinning has been completed",
+        description=(
+            f"{random.choice(jokes)}\n\n"
+            f"**Victims ({len(victims)}):** {_formatVictimList(victims)}"
+        ),
+        color=discord.Color.orange(),
+        timestamp=datetime.now(timezone.utc),
+    )
+    embed.set_footer(text=f"Command used by {actor.display_name}")
+    return SillyOutcome(embed=embed)
+
+
+def resolveTextRole(message: discord.Message, rest: str) -> discord.Role | None:
+    guild = getattr(message, "guild", None)
+    if guild is None:
+        return None
+    query = str(rest or "").strip()
+    match = _roleMentionRegex.match(query)
+    if match is not None:
+        return guild.get_role(int(match.group(1)))
+    if query:
+        return None
+    roleMentions = list(getattr(message, "role_mentions", []) or [])
+    return roleMentions[0] if roleMentions else None
+
+
+async def _sendOutcome(message: discord.Message, botClient: discord.Client, outcome: SillyOutcome, sendEmbed) -> None:
+    if outcome.embed is not None:
+        await sendEmbed(message.channel, botClient, outcome.embed)
+    elif outcome.text:
+        await _tryChannelSend(message.channel, outcome.text)
+
+
 def _isGuildMember(author: object) -> bool:
     return isinstance(author, discord.Member)
 
@@ -514,12 +628,12 @@ def _isGuildMember(author: object) -> bool:
 async def handleKillMention(message: discord.Message, botClient: discord.Client, rest: str) -> None:
     if not message.guild or botClient.user is None or not _isGuildMember(message.author):
         return
+    role = resolveTextRole(message, rest)
+    if role is not None:
+        await _sendOutcome(message, botClient, buildMassKillOutcome(message.author, role), sendKillEmbed)
+        return
     target = await resolveTextTarget(message, rest, botUserId=int(botClient.user.id))
-    outcome = buildKillOutcome(message.author, target)
-    if outcome.embed is not None:
-        await sendKillEmbed(message.channel, botClient, outcome.embed)
-    elif outcome.text:
-        await _tryChannelSend(message.channel, outcome.text)
+    await _sendOutcome(message, botClient, buildKillOutcome(message.author, target), sendKillEmbed)
 
 
 async def handleSkinMention(
@@ -531,12 +645,13 @@ async def handleSkinMention(
 ) -> None:
     if not message.guild or botClient.user is None or not _isGuildMember(message.author):
         return
+    role = resolveTextRole(message, rest)
+    if role is not None:
+        await _sendOutcome(message, botClient, buildMassSkinOutcome(message.author, role), sendSkinEmbed)
+        return
     target = await resolveTextTarget(message, rest, botUserId=int(botClient.user.id))
     outcome = buildSkinOutcome(message.author, target, hasSkinPermission=hasSkinPermission)
-    if outcome.embed is not None:
-        await sendSkinEmbed(message.channel, botClient, outcome.embed)
-    elif outcome.text:
-        await _tryChannelSend(message.channel, outcome.text)
+    await _sendOutcome(message, botClient, outcome, sendSkinEmbed)
 
 
 async def maybeHandleSillyMentions(message: discord.Message, botClient: discord.Client) -> None:
@@ -554,6 +669,20 @@ async def maybeHandleSillyMentions(message: discord.Message, botClient: discord.
 
     content = str(message.content or "")
     if await _maybeSendDirectSillyResponse(message, stripBotMention(content, int(botUser.id))):
+        return
+
+    if int(message.author.id) in _pawsAtYouUserIds and _isPawsAtYouTrigger(stripBotMention(content, int(botUser.id))):
+        await interactionRuntime.safeChannelSend(
+            message.channel,
+            file=discord.File(_pawsAtYouGifPath, filename="pawsAtYou.gif"),
+        )
+        return
+
+    if int(message.author.id) in _bombUserIds and _isBombTrigger(stripBotMention(content, int(botUser.id))):
+        await interactionRuntime.safeChannelSend(
+            message.channel,
+            file=discord.File(_bombGifPath, filename="sonicAndTailsDancing.gif"),
+        )
         return
 
     #hampter

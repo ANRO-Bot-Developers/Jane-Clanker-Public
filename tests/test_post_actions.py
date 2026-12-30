@@ -146,6 +146,61 @@ class RobloxAutoAcceptTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<@404>", auditMock.await_args.kwargs["details"])
         self.assertIn("<@101>", auditMock.await_args.kwargs["details"])
 
+    async def test_orientation_bonus_posts_failed_sheet_sync_to_recruitment_audit(self) -> None:
+        syncResult = {
+            "updatedRows": 0,
+            "error": "sheet-sync-failed",
+            "errorDetail": "RuntimeError: quota exceeded",
+            "members": [{"discordUserId": 101, "robloxUsername": "Alpha", "status": "error"}],
+        }
+
+        with (
+            patch.object(postActions.config, "recruitmentAutoDetectOrientation", True),
+            patch.object(postActions.config, "recruitmentPointsOrientationBonus", 5),
+            patch.object(
+                postActions.recruitmentService,
+                "applyOrientationBonusForRecruit",
+                AsyncMock(
+                    return_value=[
+                        {
+                            "submission": {"submitterId": 101, "channelId": 202, "messageId": 303},
+                            "bonusCredited": True,
+                        }
+                    ]
+                ),
+            ),
+            patch.object(postActions, "updateRecruitmentSubmissionMessage", AsyncMock()),
+            patch.object(postActions, "dmRecruiterBonus", AsyncMock()),
+            patch.object(
+                postActions.recruitmentOutputs,
+                "syncApprovedLogEntriesToSheet",
+                AsyncMock(return_value=syncResult),
+            ),
+            patch.object(
+                postActions.recruitmentOutputs,
+                "sendRecruitmentSheetChangeLog",
+                AsyncMock(),
+            ) as changeLog,
+            patch.object(
+                postActions.recruitmentOutputs,
+                "sendRecruitmentAuditOutcome",
+                AsyncMock(),
+            ) as auditOutcome,
+        ):
+            await postActions.applyRecruitmentOrientationBonus(
+                bot=SimpleNamespace(),
+                recruitUserId=404,
+                getChannel=AsyncMock(),
+                dmUser=AsyncMock(return_value=True),
+            )
+
+        changeLog.assert_not_awaited()
+        auditOutcome.assert_awaited_once()
+        kwargs = auditOutcome.await_args.kwargs
+        self.assertEqual(kwargs["sheetResults"], [syncResult])
+        self.assertEqual(kwargs["authorizedBy"], "orientation auto bonus")
+        self.assertIn("<@404>", kwargs["details"])
+
 
 if __name__ == "__main__":
     unittest.main()

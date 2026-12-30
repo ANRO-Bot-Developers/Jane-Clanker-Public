@@ -11,6 +11,8 @@ It handles row lookup, point updates, quota status, promotions, section cleanup,
 
 - `applyApprovedLogsBatch(...)`
   Aggregates several point/patrol updates by username, then writes them in fewer Sheets calls.
+  The result includes a `members` list with one outcome per username (`updated`, `inserted`, or `not-found`, plus row and before/after values), and `cleanupError` when sorting/formatting failed after the values were written.
+  `recruitment/outputs.py` maps those outcomes to Discord users and posts them, failures included, to `config.recruitmentAuditChannelId`.
 
 - `syncRecruitmentRolePlacement(...)`
   Moves or updates a row based on ANRORS member/RM+ role state.

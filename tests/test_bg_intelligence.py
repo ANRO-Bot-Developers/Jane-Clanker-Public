@@ -18,6 +18,7 @@ from cogs.staff.bgIntelligenceCog import (
 )
 from features.staff.bgIntelligence import rendering, scoring, service
 from features.staff.sessions import bgBuckets, bgSpreadsheetQueue
+from features.staff.sessions.Roblox.robloxModels import RoverLookupResult
 from features.staff.sessions.Roblox import robloxAssets, robloxBadges, robloxGamepasses, robloxInventoryApi, robloxInventoryVisual
 
 
@@ -1184,6 +1185,48 @@ class BgIntelProgressRelayTests(unittest.IsolatedAsyncioTestCase):
                 "Reviewing inventory and item values [scanning inventory pages]...",
             ],
         )
+
+class UsernameOverrideTests(unittest.IsolatedAsyncioTestCase):
+    def _blankReport(self):
+        return _report(robloxUserId=None, robloxUsername=None, identitySource="", roverError=None)
+
+    async def test_failed_username_lookup_keeps_rover_identity(self):
+        report = self._blankReport()
+        rover = RoverLookupResult(1823120837, "blockeagle9")
+        failed = RoverLookupResult(None, None, error="Roblox username lookup failed (429).")
+        with patch.object(service.robloxUsers, "fetchRobloxUserByUsername", AsyncMock(return_value=failed)):
+            await service._applyUsernameOverride(report, "blockeagle9", rover, "main server")
+        self.assertEqual(report.robloxUserId, 1823120837)
+        self.assertEqual(report.identitySource, "rover")
+        self.assertIn("429", report.roverError)
+
+    async def test_failed_username_lookup_without_rover_surfaces_error(self):
+        report = self._blankReport()
+        failed = RoverLookupResult(None, None, error="Roblox username lookup failed (429).")
+        with patch.object(service.robloxUsers, "fetchRobloxUserByUsername", AsyncMock(return_value=failed)):
+            await service._applyUsernameOverride(report, "blockeagle9", None, "configured guild")
+        self.assertIsNone(report.robloxUserId)
+        self.assertIn("429", report.roverError)
+
+    async def test_matching_override_and_rover_has_no_conflict_note(self):
+        report = self._blankReport()
+        rover = RoverLookupResult(1823120837, "blockeagle9")
+        ok = RoverLookupResult(1823120837, "blockeagle9")
+        with patch.object(service.robloxUsers, "fetchRobloxUserByUsername", AsyncMock(return_value=ok)):
+            await service._applyUsernameOverride(report, "blockeagle9", rover, "main server")
+        self.assertEqual(report.robloxUserId, 1823120837)
+        self.assertEqual(report.identitySource, "manual_username")
+        self.assertIsNone(report.roverError)
+
+    async def test_conflicting_override_uses_override_and_notes_rover(self):
+        report = self._blankReport()
+        rover = RoverLookupResult(111, "other")
+        ok = RoverLookupResult(222, "target")
+        with patch.object(service.robloxUsers, "fetchRobloxUserByUsername", AsyncMock(return_value=ok)):
+            await service._applyUsernameOverride(report, "target", rover, "main server")
+        self.assertEqual(report.robloxUserId, 222)
+        self.assertIn("linked to 111", report.roverError)
+
 
 class CharacterAltMatcherTests(unittest.TestCase):
     def test_exact_same_username_is_not_alt_similarity_evidence(self):

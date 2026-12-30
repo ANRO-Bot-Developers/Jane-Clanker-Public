@@ -37,19 +37,16 @@ registerWorkflowDefinition(MY_WORKFLOW)
 
 Create one trigger and call its `handle(message)` method from message routing. Potato's small greeting in `runtime/textCommands.py` is the first example.
 
-## Identity
+## Roblox Accounts
 
-`features.community.identity.service` owns the reusable identity calls. The Discord cog and HTTP callback both use it.
+Jane doesn't verify Roblox accounts herself. Jay Clanker owns verification. Look up a member's Roblox account with `features.staff.sessions.Roblox.roverIdentity`:
 
-Useful entry points include:
+- `fetchRobloxUser(...)` checks `roblox_identity_links`, then calls the lookup API (`ROVER_API_BASE_URL`, either RoVer or Jay Clanker's RoVer-compatible endpoint)
+- `fetchVerifiedRobloxUser(...)` always asks the lookup API when no stored link exists, with no fallback
 
-- `createLinkAttempt(...)`
-- `completeRobloxOAuth(...)`
-- `applyMemberVerification(...)`
-- `apiIdentityByDiscordId(...)`
-- `listStoredIdentityLinks(...)`
+Only RoVer/Jay lookups write to `roblox_identity_links`. Don't save usernames from nicknames, sheets, scans or manual overrides there: a wrong guess would then be returned to every feature in place of the real link.
 
-Keep OAuth and role logic there instead of teaching a new cog its own version.
+Use these instead of teaching a new cog its own lookup.
 
 ## Recruitment And Sheets
 

@@ -30,7 +30,7 @@ _LRperms = makeOverwrite(
     use_application_commands=False,
     use_external_apps=False,
     use_embedded_activities=False,
-    stream=False,
+    stream=True,
 )
 
 _MRperms = makeOverwrite(

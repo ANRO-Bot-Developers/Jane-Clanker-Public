@@ -10,7 +10,6 @@ from unittest.mock import patch
 
 from features.operations.serverSafety import paths as serverSafetyPaths
 from runtime import backups, entrypoint, errorLogging, processControl
-from tools import setup_jane_identity_tunnel as identityTunnelSetup
 
 
 class EnvironmentPathTests(unittest.TestCase):
@@ -118,47 +117,6 @@ class TerminationHandlerTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(bot.closed)
         self.assertTrue(loopProxy.removed)
-
-
-class IdentityRunnerPortabilityTests(unittest.TestCase):
-    def test_linux_tailscale_runner_is_executable_shell_script(self) -> None:
-        with tempfile.TemporaryDirectory() as tempDir:
-            root = Path(tempDir)
-            with (
-                patch.object(identityTunnelSetup, "_usesPowerShellRunner", return_value=False),
-                patch.object(Path, "chmod") as chmod,
-            ):
-                runner = identityTunnelSetup.writeTailscaleRunner(
-                    root,
-                    Path("/usr/bin/tailscale"),
-                    "127.0.0.1",
-                    8791,
-                    443,
-                )
-
-            content = runner.read_text(encoding="utf-8")
-
-        self.assertEqual(runner.suffix, ".sh")
-        self.assertTrue(content.startswith("#!/usr/bin/env sh\nset -eu\n"))
-        self.assertIn("funnel --bg --yes --https=443", content)
-        chmod.assert_called_once()
-
-    def test_windows_tailscale_runner_keeps_powershell_format(self) -> None:
-        with tempfile.TemporaryDirectory() as tempDir:
-            root = Path(tempDir)
-            with patch.object(identityTunnelSetup, "_usesPowerShellRunner", return_value=True):
-                runner = identityTunnelSetup.writeTailscaleRunner(
-                    root,
-                    Path("tailscale.exe"),
-                    "127.0.0.1",
-                    8791,
-                    443,
-                )
-
-            content = runner.read_text(encoding="utf-8")
-
-        self.assertEqual(runner.suffix, ".ps1")
-        self.assertIn("$ErrorActionPreference", content)
 
 
 if __name__ == "__main__":

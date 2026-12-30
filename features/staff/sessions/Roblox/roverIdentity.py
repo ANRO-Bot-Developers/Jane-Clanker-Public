@@ -124,12 +124,12 @@ def _identityDbTimeoutSec() -> float:
     return max(0.1, min(value, 10.0))
 
 
-async def rememberRobloxIdentity(
+async def _rememberRoverIdentity(
     discordId: int,
     robloxUsername: str,
     *,
     robloxId: Optional[int] = None,
-    source: str = "",
+    source: str = "rover",
     guildId: Optional[int] = None,
     confidence: int = 0,
 ) -> bool:
@@ -203,46 +203,6 @@ async def rememberRobloxIdentity(
     return True
 
 
-async def rememberKnownRobloxIdentity(
-    discordId: int,
-    robloxUsername: str,
-    *,
-    robloxId: Optional[int] = None,
-    source: str = "known",
-    guildId: Optional[int] = None,
-    confidence: int = 80,
-) -> bool:
-    return await rememberRobloxIdentity(
-        discordId,
-        robloxUsername,
-        robloxId=robloxId,
-        source=source,
-        guildId=guildId,
-        confidence=confidence,
-    )
-
-
-async def rememberLookupResult(
-    discordId: int,
-    lookup: RoverLookupResult,
-    *,
-    source: str,
-    guildId: Optional[int] = None,
-    confidence: int = 80,
-) -> bool:
-    username = str(getattr(lookup, "robloxUsername", "") or "").strip()
-    if not username:
-        return False
-    return await rememberRobloxIdentity(
-        discordId,
-        username,
-        robloxId=getattr(lookup, "robloxId", None),
-        source=source,
-        guildId=guildId,
-        confidence=confidence,
-    )
-
-
 async def forgetRobloxIdentity(discordId: int) -> None:
     try:
         safeDiscordId = int(discordId)
@@ -259,206 +219,9 @@ async def forgetRobloxIdentity(discordId: int) -> None:
         clearRobloxIdentityCache(safeDiscordId)
 
 
-async def _localIdentityCandidate(discordId: int) -> tuple[Optional[int], str, str] | None:
-    queries: tuple[tuple[str, str], ...] = (
-        (
-            "attendees",
-            """
-            SELECT robloxUserId, robloxUsername
-            FROM attendees
-            WHERE userId = ?
-              AND robloxUsername IS NOT NULL
-              AND trim(robloxUsername) <> ''
-            ORDER BY rowid DESC
-            LIMIT 1
-            """,
-        ),
-        (
-            "bg-intelligence",
-            """
-            SELECT robloxUserId, robloxUsername
-            FROM bg_intelligence_reports
-            WHERE targetUserId = ?
-              AND robloxUsername IS NOT NULL
-              AND trim(robloxUsername) <> ''
-            ORDER BY datetime(createdAt) DESC, reportId DESC
-            LIMIT 1
-            """,
-        ),
-        (
-            "bg-item-review-queue",
-            """
-            SELECT sourceRobloxUserId AS robloxUserId, sourceRobloxUsername AS robloxUsername
-            FROM bg_item_review_queue
-            WHERE sourceUserId = ?
-              AND sourceRobloxUsername IS NOT NULL
-              AND trim(sourceRobloxUsername) <> ''
-            ORDER BY datetime(updatedAt) DESC, queueId DESC
-            LIMIT 1
-            """,
-        ),
-        (
-            "bg-item-review-source",
-            """
-            SELECT sourceRobloxUserId AS robloxUserId, sourceRobloxUsername AS robloxUsername
-            FROM bg_item_review_sources
-            WHERE sourceUserId = ?
-              AND sourceRobloxUsername IS NOT NULL
-              AND trim(sourceRobloxUsername) <> ''
-            ORDER BY datetime(createdAt) DESC, sourceId DESC
-            LIMIT 1
-            """,
-        ),
-        (
-            "honor-guard-submission",
-            """
-            SELECT NULL AS robloxUserId, targetRobloxUsername AS robloxUsername
-            FROM hg_submissions
-            WHERE targetUserId = ?
-              AND trim(targetRobloxUsername) <> ''
-            ORDER BY datetime(updatedAt) DESC, submissionId DESC
-            LIMIT 1
-            """,
-        ),
-        (
-            "honor-guard-award",
-            """
-            SELECT NULL AS robloxUserId, targetRobloxUsername AS robloxUsername
-            FROM hg_point_awards
-            WHERE targetUserId = ?
-              AND trim(targetRobloxUsername) <> ''
-            ORDER BY datetime(createdAt) DESC, awardId DESC
-            LIMIT 1
-            """,
-        ),
-        (
-            "honor-guard-attendance",
-            """
-            SELECT NULL AS robloxUserId, targetRobloxUsername AS robloxUsername
-            FROM hg_attendance_records
-            WHERE targetUserId = ?
-              AND trim(targetRobloxUsername) <> ''
-            ORDER BY datetime(createdAt) DESC, recordId DESC
-            LIMIT 1
-            """,
-        ),
-        (
-            "honor-guard-sentry",
-            """
-            SELECT NULL AS robloxUserId, robloxUsername
-            FROM hg_sentry_logs
-            WHERE userId = ?
-              AND trim(robloxUsername) <> ''
-            ORDER BY datetime(createdAt) DESC, sentryLogId DESC
-            LIMIT 1
-            """,
-        ),
-        (
-            "orbat-mirror",
-            """
-            SELECT robloxUserId, robloxUsername
-            FROM orbat_member_mirror
-            WHERE discordUserId = ?
-              AND active = 1
-              AND trim(robloxUsername) <> ''
-            ORDER BY datetime(lastSyncedAt) DESC, sheetKey, rowNumber
-            LIMIT 1
-            """,
-        ),
-        (
-            "orbat-request",
-            """
-            SELECT NULL AS robloxUserId, robloxUser AS robloxUsername
-            FROM orbat_requests
-            WHERE submitterId = ?
-              AND trim(robloxUser) <> ''
-            ORDER BY datetime(createdAt) DESC, requestId DESC
-            LIMIT 1
-            """,
-        ),
-    )
-    for source, query in queries:
-        try:
-            row = await asyncio.wait_for(
-                fetchOne(query, (int(discordId),)),
-                timeout=_identityDbTimeoutSec(),
-            )
-        except Exception:
-            continue
-        if not row:
-            continue
-        username = _cleanRobloxUsername(row.get("robloxUsername"))
-        if not username:
-            continue
-        try:
-            robloxId = int(row.get("robloxUserId") or 0) or None
-        except (TypeError, ValueError):
-            robloxId = None
-        return robloxId, username, source
-    return None
-
-
 async def getStoredRobloxIdentity(discordId: int) -> Optional[RoverLookupResult]:
-    try:
-        safeDiscordId = int(discordId)
-    except (TypeError, ValueError):
-        return None
-    if safeDiscordId <= 0:
-        return None
-    try:
-        row = await asyncio.wait_for(
-            fetchOne(
-                """
-                SELECT robloxUserId, robloxUsername, source
-                FROM roblox_identity_links
-                WHERE discordUserId = ?
-                """,
-                (safeDiscordId,),
-            ),
-            timeout=_identityDbTimeoutSec(),
-        )
-    except Exception:
-        return None
-    if not row:
-        localCandidate = await _localIdentityCandidate(safeDiscordId)
-        if localCandidate is None:
-            return None
-        robloxId, username, source = localCandidate
-        await rememberRobloxIdentity(
-            safeDiscordId,
-            username,
-            robloxId=robloxId,
-            source=f"local:{source}",
-            confidence=85 if robloxId else 65,
-        )
-        return RoverLookupResult(
-            robloxId,
-            username,
-            error=f"RoVer lookup unavailable; using local Roblox identity ({source}).",
-        )
-    username = _cleanRobloxUsername(row.get("robloxUsername"))
-    if not username:
-        return None
-    try:
-        robloxId = int(row.get("robloxUserId") or 0) or None
-    except (TypeError, ValueError):
-        robloxId = None
-    try:
-        await asyncio.wait_for(
-            execute(
-                "UPDATE roblox_identity_links SET lastUsedAt = datetime('now') WHERE discordUserId = ?",
-                (safeDiscordId,),
-            ),
-            timeout=_identityDbTimeoutSec(),
-        )
-    except Exception:
-        pass
-    source = str(row.get("source") or "internal").strip() or "internal"
-    return RoverLookupResult(
-        robloxId,
-        username,
-        error=f"RoVer lookup unavailable; using internal Roblox identity link ({source}).",
-    )
+    # Only RoVer/Jay links are ever stored, so the stored link and the verified link are the same.
+    return await getVerifiedRobloxIdentity(discordId)
 
 
 async def getVerifiedRobloxIdentity(discordId: int) -> Optional[RoverLookupResult]:
@@ -475,6 +238,8 @@ async def getVerifiedRobloxIdentity(discordId: int) -> Optional[RoverLookupResul
                 SELECT robloxUserId, robloxUsername, source
                 FROM roblox_identity_links
                 WHERE discordUserId = ?
+                  -- 'rover' covers RoVer and Jay Clanker lookups. 'jane-identity:oauth%' rows were
+                  -- verified by the retired Jane Identity flow and are still trusted.
                   AND (source = 'rover' OR source LIKE 'jane-identity:oauth%')
                 """,
                 (safeDiscordId,),
@@ -545,7 +310,7 @@ async def fetchRobloxUser(
     allowStoredFallback: bool = True,
 ) -> RoverLookupResult:
     useStored = (
-        bool(getattr(config, "janeIdentityPreferInternalLinks", True))
+        bool(getattr(config, "roverPreferStoredLinks", True))
         if preferStored is None
         else bool(preferStored)
     )
@@ -600,7 +365,7 @@ async def fetchRobloxUser(
 
     robloxId, username = extractRobloxFields(data)
     if username:
-        await rememberRobloxIdentity(
+        await _rememberRoverIdentity(
             discordId,
             username,
             robloxId=robloxId,

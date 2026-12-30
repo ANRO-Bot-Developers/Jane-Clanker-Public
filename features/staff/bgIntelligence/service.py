@@ -271,6 +271,12 @@ def _roverSourceName(guildId: int, *, configModule: Any = config) -> str:
     return "configured guild"
 
 
+# Identity sources that came straight from a RoVer/Jay lookup. Only these may tie a
+# Discord account to a Roblox account in bg_identity_history; manual overrides may not.
+_ROVER_IDENTITY_SOURCES = ("rover", "rover_main_server")
+_ROVER_IDENTITY_SOURCES_SQL = "(" + ", ".join(f"'{s}'" for s in _ROVER_IDENTITY_SOURCES) + ")"
+
+
 def _roverIdentitySource(
     *,
     roverGuildId: int,
@@ -294,6 +300,48 @@ async def _lookupRoverForGuild(
     resolvedGuildId = _positiveInt(guildId) or _positiveInt(getattr(configModule, "serverId", 0))
     result = await robloxUsers.fetchRobloxUser(int(discordUserId), guildId=resolvedGuildId or None)
     return result, resolvedGuildId
+
+
+async def _applyUsernameOverride(
+    report: "BgIntelligenceReport",
+    manualRobloxUsername: str,
+    roverResult: Optional[robloxUsers.RoverLookupResult],
+    roverSource: str,
+) -> None:
+    report.identitySource = "manual_username"
+    usernameResult = await robloxUsers.fetchRobloxUserByUsername(manualRobloxUsername)
+    roverId = int(roverResult.robloxId or 0) if roverResult is not None else 0
+    roverError = roverResult.error if roverResult is not None else None
+    usernameId = int(usernameResult.robloxId or 0)
+
+    if usernameId > 0:
+        report.robloxUserId = usernameId
+        report.robloxUsername = usernameResult.robloxUsername or manualRobloxUsername
+        if roverId and roverId != usernameId:
+            report.roverError = f"RoVer on {roverSource} linked to {roverId}; username override {manualRobloxUsername} used."
+        elif roverId:
+            report.roverError = None
+        elif roverError:
+            report.roverError = f"Username override used. RoVer on {roverSource} note: {roverError}"
+        return
+
+    # Username lookup failed. Don't throw away a RoVer-resolved account.
+    lookupError = usernameResult.error or "Roblox username lookup returned no user ID."
+    if roverId:
+        report.robloxUserId = roverId
+        report.robloxUsername = roverResult.robloxUsername or manualRobloxUsername
+        report.identitySource = "rover"
+        report.roverError = (
+            f"Username override {manualRobloxUsername} could not be resolved ({lookupError}); "
+            f"using RoVer on {roverSource} link {roverId}."
+        )
+        return
+
+    report.robloxUserId = None
+    report.robloxUsername = manualRobloxUsername
+    report.roverError = f"Username override {manualRobloxUsername} could not be resolved: {lookupError}"
+    if roverError:
+        report.roverError += f" RoVer on {roverSource} note: {roverError}"
 
 
 async def loadFlagRules(*, configModule: Any = config) -> FlagRules:
@@ -1145,6 +1193,7 @@ async def _addIdentityReuseEvidence(
             WHERE robloxUserId = ?
               AND discordUserId > 0
               AND discordUserId <> ?
+              AND (source = 'rover' OR source LIKE 'jane-identity:oauth%')
             ORDER BY datetime(updatedAt) DESC
             LIMIT 8
             """,
@@ -1174,6 +1223,7 @@ async def _addIdentityReuseEvidence(
             WHERE robloxUserId = ?
               AND discordUserId > 0
               AND discordUserId <> ?
+              AND source IN """ + _ROVER_IDENTITY_SOURCES_SQL + """
             GROUP BY discordUserId, robloxUserId, robloxUsername, source
             ORDER BY datetime(lastSeenAt) DESC
             LIMIT 8
@@ -1204,6 +1254,7 @@ async def _addIdentityReuseEvidence(
         SELECT robloxUserId, robloxUsername, source, MAX(createdAt) AS lastSeenAt
         FROM bg_identity_history
         WHERE discordUserId = ?
+          AND source IN """ + _ROVER_IDENTITY_SOURCES_SQL + """
           AND robloxUserId IS NOT NULL
           AND robloxUserId > 0
           AND robloxUserId <> ?
@@ -2011,21 +2062,6 @@ async def _safeScanExternalSources(
         report.externalSourceDetails = []
 
 
-async def _rememberReportRobloxIdentity(report: BgIntelligenceReport, *, guildId: int) -> None:
-    discordUserId = int(report.discordUserId or 0)
-    robloxUsername = str(report.robloxUsername or "").strip()
-    if discordUserId <= 0 or not robloxUsername:
-        return
-    await robloxUsers.rememberKnownRobloxIdentity(
-        discordUserId,
-        robloxUsername,
-        robloxId=int(report.robloxUserId) if report.robloxUserId else None,
-        source=f"bg-intelligence:{str(report.identitySource or 'unknown').strip()[:48]}",
-        guildId=int(guildId or 0),
-        confidence=95 if report.robloxUserId else 70,
-    )
-
-
 async def _completeReportScan(
     report: BgIntelligenceReport,
     *,
@@ -2068,10 +2104,6 @@ async def _completeReportScan(
         except Exception as exc:
             log.exception("BG intelligence prior context load failed unexpectedly.")
             report.priorReportSummary = {"error": _unexpectedScanError("Prior Jane context", exc)}
-        try:
-            await _rememberReportRobloxIdentity(report, guildId=int(guildId))
-        except Exception:
-            log.debug("BG intelligence identity memory failed.", exc_info=True)
         return report
 
     await _emitProgress(progressCallback, "Pulling Roblox profile and safety records...")
@@ -2600,11 +2632,6 @@ async def _completeReportScan(
     except Exception as exc:
         log.exception("BG intelligence prior context load failed unexpectedly.")
         report.priorReportSummary = {"error": _unexpectedScanError("Prior Jane context", exc)}
-
-    try:
-        await _rememberReportRobloxIdentity(report, guildId=int(guildId))
-    except Exception:
-        log.debug("BG intelligence identity memory failed.", exc_info=True)
     return report
 
 
@@ -2675,17 +2702,8 @@ async def buildReport(
         elif roverResult.error:
             report.roverError = f"Manual override used. RoVer on {roverSource} note: {roverResult.error}"
     elif manualRobloxUsername:
-        report.identitySource = "manual_username"
         await _emitProgress(progressCallback, "Resolving the Roblox username override...")
-        usernameResult = await robloxUsers.fetchRobloxUserByUsername(manualRobloxUsername)
-        report.robloxUserId = usernameResult.robloxId
-        report.robloxUsername = usernameResult.robloxUsername or manualRobloxUsername
-        if roverResult.robloxId:
-            report.roverError = f"RoVer on {roverSource} linked to {roverResult.robloxId}; username override {manualRobloxUsername} used."
-        elif usernameResult.error:
-            report.roverError = usernameResult.error
-        elif roverResult.error:
-            report.roverError = f"Username override used. RoVer on {roverSource} note: {roverResult.error}"
+        await _applyUsernameOverride(report, manualRobloxUsername, roverResult, roverSource)
     else:
         report.identitySource = _roverIdentitySource(
             roverGuildId=roverLookupGuildId,
@@ -2769,17 +2787,8 @@ async def buildReportForDiscordId(
         roverSource = _roverSourceName(roverLookupGuildId, configModule=configModule)
     manualRobloxUsername = str(robloxUsernameOverride or "").strip()
     if manualRobloxUsername:
-        report.identitySource = "manual_username"
         await _emitProgress(progressCallback, "Resolving the Roblox username override...")
-        usernameResult = await robloxUsers.fetchRobloxUserByUsername(manualRobloxUsername)
-        report.robloxUserId = usernameResult.robloxId
-        report.robloxUsername = usernameResult.robloxUsername or manualRobloxUsername
-        if roverResult is not None and roverResult.robloxId:
-            report.roverError = f"RoVer on {roverSource} linked to {roverResult.robloxId}; username override {manualRobloxUsername} used."
-        elif usernameResult.error:
-            report.roverError = usernameResult.error
-        elif roverResult is not None and roverResult.error:
-            report.roverError = f"Username override used. RoVer on {roverSource} note: {roverResult.error}"
+        await _applyUsernameOverride(report, manualRobloxUsername, roverResult, roverSource)
     else:
         report.identitySource = _roverIdentitySource(
             roverGuildId=roverLookupGuildId,
@@ -3110,6 +3119,11 @@ async def _recordIdentityGraphSnapshot(
     reportId: int,
 ) -> None:
     discordUserId = _safeIntValue(report.discordUserId)
+    identitySource = str(report.identitySource or "").strip().lower()
+    if identitySource not in _ROVER_IDENTITY_SOURCES:
+        # A manual override says nothing about which Discord account owns this Roblox
+        # account, so record the Roblox side only.
+        discordUserId = 0
     robloxUserId = _safeIntValue(report.robloxUserId)
     robloxUsername = str(report.robloxUsername or "").strip()
     robloxUsernameKey = characters.normalized_username_key(robloxUsername)

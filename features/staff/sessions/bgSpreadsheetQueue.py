@@ -949,16 +949,7 @@ def _copyTemplateAndWriteRows(
     if not spreadsheetId:
         raise RuntimeError("Google Drive did not return a spreadsheet ID for the BGC copy.")
 
-    drive.permissions().create(
-        fileId=spreadsheetId,
-        body={
-            "type": "anyone",
-            "role": "writer",
-            "allowFileDiscovery": False,
-        },
-        supportsAllDrives=True,
-        fields="id",
-    ).execute()
+    # No per-file sharing: the copy inherits access from the BGC folder.
 
     sheetMetadata = (
         sheets.spreadsheets()

@@ -91,7 +91,6 @@ Private extensions only load when `config.enablePrivateExtensions` is truthy.
 Jane can expose a few narrowly scoped HTTP services:
 
 - the gambling API in `runtime/gamblingApi.py`
-- the Jane Identity callback/API in `runtime/janeIdentityWeb.py`
 - the optional orientation clock-in endpoint in `API/EndPoints.py`
 
 The orientation API is off unless it is configured, and new setups keep it on

@@ -93,7 +93,6 @@ class MultiOrbatEngine:
     def __init__(self, registry: Optional[dict[str, MultiOrbatSheetConfig]] = None):
         self.registry = registry or loadMultiOrbatRegistry()
         self._credentialsCache: dict[str, Any] = {}
-        self._serviceCache: dict[str, Any] = {}
         self._sheetIdCache: dict[tuple[str, str], int] = {}
         self._sheetTitleCache: dict[str, str] = {}
         self._serviceLocal = threading.local()
@@ -104,8 +103,7 @@ class MultiOrbatEngine:
     def _invalidateServiceCaches(self) -> None:
         # Rebuild service clients after transport-level failures so we do not
         # keep retrying on a poisoned/closed underlying HTTP connection.
-        with self._serviceLock:
-            self._serviceCache.clear()
+        self._threadServiceCache().clear()
         self._sheetIdCache.clear()
         self._sheetTitleCache.clear()
 
@@ -193,18 +191,29 @@ class MultiOrbatEngine:
             f"(env: {sheet.credentialsPathEnvVar})."
         )
 
+    def _threadServiceCache(self) -> dict[str, Any]:
+        # Service clients wrap an httplib2 connection, which is not thread-safe.
+        # Sharing one between the interactive and background sheet threads
+        # corrupts the TLS stream, so every thread keeps its own clients.
+        cache = getattr(self._serviceLocal, "services", None)
+        if cache is None:
+            cache = {}
+            self._serviceLocal.services = cache
+        return cache
+
     def _getService(self, sheet: MultiOrbatSheetConfig):
+        cache = self._threadServiceCache()
+        service = cache.get(sheet.key)
+        if service is not None:
+            return service
         with self._serviceLock:
-            service = self._serviceCache.get(sheet.key)
-            if service is not None:
-                return service
             installGoogleSheetsRuntime()
             from googleapiclient.discovery import build
 
             creds = self._loadCredentials(sheet)
             service = build("sheets", "v4", credentials=creds, cache_discovery=False)
-            self._serviceCache[sheet.key] = service
-            return service
+        cache[sheet.key] = service
+        return service
 
     def _getSheetTabId(self, sheet: MultiOrbatSheetConfig) -> int:
         knownTitle = self._sheetTitleCache.get(sheet.key, sheet.sheetName)

@@ -24,7 +24,7 @@ Concretely, Jane may receive and process:
 - Server (guild) IDs, channel IDs, role IDs, and role assignments for those servers.
 - Message text and attachments from direct messages to Jane and messages that @mention her, plus files members attach in Jane's upload forms.
 - Voice channel presence (join/leave/move) in channels Jane monitors, for session and clock-in features.
-- Roblox account identifiers voluntarily submitted by members through Jane's `/verify` flow.
+- Roblox account identifiers (user ID and username) linked to members through the community's verification bot, Jay Clanker, or through RoVer.
 - Command inputs and interaction payloads sent by users when they invoke Jane's slash commands.
 
 Jane does **not** collect or store: email addresses, IP addresses, phone numbers, payment information, government identifiers, or Discord passwords. Jane does not receive that data from Discord in the first place.
@@ -34,7 +34,6 @@ Jane does **not** collect or store: email addresses, IP addresses, phone numbers
 ### Server Members Intent
 
 - Send onboarding / welcome messages when a new member joins.
-- Apply, remove, or refresh member roles as part of the verification (Jane Identity) flow.
 - Update internal rosters (ORBAT, honor guard, division rosters) when members join, leave, or change roles.
 - Clean up records when a member leaves the server.
 - Populate staff-facing member lookup features (background flags, notes, reminders) with current usernames and roles.
@@ -56,7 +55,7 @@ buttons and upload forms.
 - Jane does **not** send member data to any third-party analytics, advertising, or AI-training service.
 - Jane does **not** use member data to train machine-learning or AI models.
 
-Roblox verification uses the Roblox public API to confirm account ownership when a member runs `/verify`. Only the returned Roblox user ID and username are stored, and only for members who chose to verify.
+Jane does not verify Roblox accounts herself. When a feature needs a member's Roblox account, Jane looks it up from the community's verification bot (Jay Clanker, or RoVer) and keeps a copy of the returned Roblox user ID and username so she doesn't have to ask again.
 
 ## 5. Message content handling
 
@@ -70,7 +69,7 @@ Jane only receives message content when a user sends it to her directly: by dire
 
 A user can also stop interacting with Jane by removing Jane's ability to see the channel, or by leaving the server.
 
-A user can remove their stored Roblox link at any time by running `/unlink` in Discord.
+A user can remove their Roblox link at any time by running `/unverify` with Jay Clanker. Jane's stored copy can be deleted on request.
 
 A user can request full deletion of any records Jane holds about them by contacting the operator. We will remove records that are not required to be retained for community-safety purposes (for example, active moderation actions) within a reasonable time.
 

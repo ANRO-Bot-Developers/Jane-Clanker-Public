@@ -887,13 +887,6 @@ class AnrdPaymentCog(commands.Cog):
         if member is not None:
             guessed = self.guessRobloxUsernameFromDisplayName(member.display_name)
             if guessed:
-                await robloxUsers.rememberKnownRobloxIdentity(
-                    submitterId,
-                    guessed,
-                    source="anrd-nickname",
-                    guildId=guildId if guildId > 0 else None,
-                    confidence=65,
-                )
                 return guessed, "RoVer lookup failed; using nickname fallback."
 
         reason = str(roverResult.error or "No Roblox username linked in RoVer.")
@@ -957,13 +950,6 @@ class AnrdPaymentCog(commands.Cog):
                 if isinstance(fallbackResult, dict) and fallbackResult.get("ok"):
                     result = fallbackResult
                     username = fallbackUsername
-                    await robloxUsers.rememberKnownRobloxIdentity(
-                        int(requestRow.get("submitterId") or 0),
-                        username,
-                        source="anrd-orbat-fallback",
-                        guildId=int(requestRow.get("guildId") or 0) or None,
-                        confidence=70,
-                    )
 
         if not isinstance(result, dict) or not result.get("ok"):
             reason = str(result.get("reason") if isinstance(result, dict) else "Unknown error")

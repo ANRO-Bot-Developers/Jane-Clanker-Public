@@ -21,11 +21,14 @@ from runtime.taskSupervisor import cancelTasks
 from settings.community import (
     minecraftAllowedRoleIds,
     minecraftAuthenticationToken,
+    minecraftBulkRoleIds,
     minecraftCheckCooldownSeconds,
     minecraftRCONAddress,
     minecraftRCONPort,
     minecraftRCONTimeoutSeconds,
     minecraftServerMaxPlayersFallback,
+    minecraftWelcomeChannelId,
+    minecraftWelcomeMessage,
 )
 
 
@@ -36,6 +39,7 @@ _playerCountPattern = re.compile(
 )
 _shortPlayerCountPattern = re.compile(r"(?P<online>\d+)\s*(?:/|of)\s*(?P<maximum>\d+)", re.IGNORECASE)
 _tpsPattern = re.compile(r"(?:mean\s+)?tps\s*:\s*(?P<tps>\d+(?:\.\d+)?)", re.IGNORECASE)
+_memberIdPattern = re.compile(r"<@!?(\d{15,22})>|(?<![&#\d])(\d{15,22})(?!\d)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +85,15 @@ def buildEmbed(status: MinecraftStatus) -> discord.Embed:
     )
     embed.add_field(name="Online Status", value=stateLabel, inline=False)
     return embed
+
+
+def parseMemberIds(text: object) -> list[int]:
+    memberIds: list[int] = []
+    for match in _memberIdPattern.finditer(str(text or "")):
+        memberId = int(match.group(1) or match.group(2))
+        if memberId not in memberIds:
+            memberIds.append(memberId)
+    return memberIds
 
 
 def canRunCommand(member: object) -> bool:
@@ -340,6 +353,112 @@ class MinecraftCog(commands.Cog):
         await self._stopPolling()
         self._startPolling()
         await interaction.followup.send("Minecraft status worker restarted.", ephemeral=True)
+
+    async def _sendWelcome(self, guild: discord.Guild, memberIds: list[int]) -> str:
+        if not memberIds:
+            return ""
+        channel = guild.get_channel(int(minecraftWelcomeChannelId))
+        if not isinstance(channel, discord.abc.Messageable):
+            return f"Welcome ping skipped: <#{minecraftWelcomeChannelId}> was not found."
+
+        batches: list[list[int]] = [[]]
+        for memberId in memberIds:
+            batch = batches[-1]
+            if len(" ".join(f"<@{i}>" for i in [*batch, memberId])) + len(minecraftWelcomeMessage) > 1900:
+                batches.append([memberId])
+            else:
+                batch.append(memberId)
+
+        try:
+            for batch in batches:
+                await channel.send(
+                    f"{' '.join(f'<@{memberId}>' for memberId in batch)}\n{minecraftWelcomeMessage}",
+                    allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
+                )
+        except (discord.Forbidden, discord.HTTPException):
+            log.exception("Failed to send Minecraft welcome message")
+            return f"Welcome ping failed in <#{minecraftWelcomeChannelId}> (check Jane's permissions)."
+        return f"Welcomed {len(memberIds)} player(s) in <#{minecraftWelcomeChannelId}>."
+
+    @app_commands.command(
+        name="mc-role-add",
+        description="Add the Minecraft roles to a list of mentioned players.",
+    )
+    @app_commands.describe(players="Player mentions or user IDs, separated by spaces.")
+    @app_commands.guild_only()
+    async def mcRoleAdd(self, interaction: discord.Interaction, players: str) -> None:
+        if not canRunCommand(interaction.user):
+            await self._safeEphemeral(interaction, "You cannot add Minecraft roles.")
+            return
+        guild = interaction.guild
+        if guild is None:
+            await self._safeEphemeral(interaction, "This command can only be used in a server.")
+            return
+
+        memberIds = parseMemberIds(players)
+        if not memberIds:
+            await self._safeEphemeral(interaction, "No player mentions or user IDs were found.")
+            return
+
+        roles = [role for roleId in minecraftBulkRoleIds if (role := guild.get_role(int(roleId))) is not None]
+        if len(roles) != len(minecraftBulkRoleIds):
+            await self._safeEphemeral(interaction, "One or more Minecraft roles are missing from this server.")
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+
+        updated: list[int] = []
+        alreadyHad: list[int] = []
+        notFound: list[int] = []
+        failed: list[int] = []
+        for memberId in memberIds:
+            member = guild.get_member(memberId)
+            if member is None:
+                try:
+                    member = await guild.fetch_member(memberId)
+                except (discord.NotFound, discord.HTTPException):
+                    notFound.append(memberId)
+                    continue
+            missingRoles = [role for role in roles if role not in member.roles]
+            if not missingRoles:
+                alreadyHad.append(memberId)
+                continue
+            try:
+                await member.add_roles(
+                    *missingRoles,
+                    reason=f"/mc-role-add by {interaction.user} ({interaction.user.id})",
+                )
+            except (discord.Forbidden, discord.HTTPException):
+                log.exception("Failed to add Minecraft roles to member %s", memberId)
+                failed.append(memberId)
+                continue
+            updated.append(memberId)
+
+        def _mentions(ids: list[int]) -> str:
+            return ", ".join(f"<@{memberId}>" for memberId in ids)
+
+        welcomeNote = await self._sendWelcome(guild, updated)
+
+        roleMentions = ", ".join(role.mention for role in roles)
+        lines = [f"Added {roleMentions} to {len(updated)} player(s)."]
+        if updated:
+            lines.append(f"Updated: {_mentions(updated)}")
+        if alreadyHad:
+            lines.append(f"Already had roles: {_mentions(alreadyHad)}")
+        if notFound:
+            lines.append(f"Not in server: {', '.join(f'`{memberId}`' for memberId in notFound)}")
+        if failed:
+            lines.append(f"Failed (check Jane's role position/permissions): {_mentions(failed)}")
+        if welcomeNote:
+            lines.append(welcomeNote)
+        content = "\n".join(lines)
+        if len(content) > 1900:
+            content = content[:1900] + "\n..."
+        await interaction.followup.send(
+            content,
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
 
 
 async def setup(bot: commands.Bot) -> None:

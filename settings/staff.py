@@ -66,6 +66,8 @@ bgIntelligenceExternalSourcesEnabled = True
 bgIntelligenceTaseEnabled = True
 bgIntelligenceTaseApiBaseUrl = "https://api.tasebot.org"
 bgIntelligenceTaseTimeoutSec = 10
+# Roles allowed to run /tase-check (Background Checking Department: IA server and 18+ Server).
+taseCheckRoleIds = []
 bgIntelligenceMocoEnabled = True
 bgIntelligenceMocoApiBaseUrl = "https://api.moco-co.org"
 bgIntelligenceMocoTimeoutSec = 10

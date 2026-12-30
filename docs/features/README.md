@@ -55,7 +55,6 @@ Look under:
 - honor guard
 - ORBAT
 - recruitment
-- cohost
 - voice chat
 - projects
 - ANRD payments

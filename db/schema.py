@@ -5,7 +5,7 @@ import sqlite3
 
 import aiosqlite
 
-SCHEMA_VERSION = 32
+SCHEMA_VERSION = 34
 
 
 async def _readSchemaVersion(db: aiosqlite.Connection) -> int:
@@ -273,62 +273,6 @@ async def applySchema(
         );
         """)
     await db.execute("""
-        CREATE TABLE IF NOT EXISTS jane_identity_link_attempts (
-            state TEXT PRIMARY KEY,
-            discordUserId INTEGER NOT NULL,
-            guildId INTEGER NOT NULL DEFAULT 0,
-            codeVerifier TEXT NOT NULL,
-            authorizeUrl TEXT NOT NULL DEFAULT '',
-            expiresAt TEXT NOT NULL,
-            createdAt TEXT NOT NULL DEFAULT (datetime('now'))
-        );
-        """)
-    await db.execute("""
-        CREATE TABLE IF NOT EXISTS jane_identity_groups (
-            guildId INTEGER NOT NULL,
-            groupId INTEGER NOT NULL,
-            groupName TEXT NOT NULL DEFAULT '',
-            createdAt TEXT NOT NULL DEFAULT (datetime('now')),
-            updatedAt TEXT NOT NULL DEFAULT (datetime('now')),
-            PRIMARY KEY (guildId, groupId)
-        );
-        """)
-    await db.execute("""
-        CREATE TABLE IF NOT EXISTS jane_identity_guild_settings (
-            guildId INTEGER PRIMARY KEY,
-            unverifiedRoleId INTEGER NOT NULL DEFAULT 0,
-            createdAt TEXT NOT NULL DEFAULT (datetime('now')),
-            updatedAt TEXT NOT NULL DEFAULT (datetime('now'))
-        );
-        """)
-    await db.execute("""
-        CREATE TABLE IF NOT EXISTS jane_identity_role_rules (
-            ruleId INTEGER PRIMARY KEY AUTOINCREMENT,
-            guildId INTEGER NOT NULL,
-            groupId INTEGER NOT NULL,
-            minRank INTEGER NOT NULL DEFAULT 1,
-            maxRank INTEGER NOT NULL DEFAULT 255,
-            roleId INTEGER NOT NULL,
-            removeWhenUnmatched INTEGER NOT NULL DEFAULT 1,
-            createdAt TEXT NOT NULL DEFAULT (datetime('now')),
-            updatedAt TEXT NOT NULL DEFAULT (datetime('now'))
-        );
-        """)
-    await db.execute("""
-        CREATE TABLE IF NOT EXISTS jane_identity_name_rules (
-            ruleId INTEGER PRIMARY KEY AUTOINCREMENT,
-            guildId INTEGER NOT NULL,
-            groupId INTEGER NOT NULL,
-            minRank INTEGER NOT NULL DEFAULT 1,
-            maxRank INTEGER NOT NULL DEFAULT 255,
-            prefix TEXT NOT NULL DEFAULT '',
-            suffix TEXT NOT NULL DEFAULT '',
-            priority INTEGER NOT NULL DEFAULT 0,
-            createdAt TEXT NOT NULL DEFAULT (datetime('now')),
-            updatedAt TEXT NOT NULL DEFAULT (datetime('now'))
-        );
-        """)
-    await db.execute("""
         CREATE TABLE IF NOT EXISTS orbat_member_mirror (
             sheetKey TEXT NOT NULL,
             spreadsheetId TEXT NOT NULL,
@@ -364,40 +308,6 @@ async def applySchema(
             memberRowCount INTEGER NOT NULL DEFAULT 0,
             error TEXT NOT NULL DEFAULT '',
             metadataJson TEXT NOT NULL DEFAULT '{}'
-        );
-        """)
-    await db.execute("""
-        CREATE TABLE IF NOT EXISTS cohost_requests (
-            messageId INTEGER PRIMARY KEY,
-            guildId INTEGER NOT NULL,
-            channelId INTEGER NOT NULL,
-            hostId INTEGER NOT NULL,
-            eventType TEXT NOT NULL,
-            collectMinutes INTEGER NOT NULL,
-            status TEXT NOT NULL,
-            createdAt TEXT NOT NULL DEFAULT (datetime('now')),
-            finishedAt TEXT
-        );
-        """)
-    await db.execute("""
-        CREATE TABLE IF NOT EXISTS cohost_volunteers (
-            messageId INTEGER NOT NULL,
-            userId INTEGER NOT NULL,
-            rank TEXT NOT NULL DEFAULT '',
-            joinTime TEXT NOT NULL DEFAULT (datetime('now')),
-            PRIMARY KEY (messageId, userId)
-        );
-        """)
-    await _executeOptional("ALTER TABLE cohost_volunteers ADD COLUMN rank TEXT NOT NULL DEFAULT ''")
-    await db.execute("""
-        CREATE TABLE IF NOT EXISTS cohost_history (
-            historyId INTEGER PRIMARY KEY AUTOINCREMENT,
-            guildId INTEGER NOT NULL,
-            requestMessageId INTEGER NOT NULL DEFAULT 0,
-            eventType TEXT NOT NULL,
-            userId INTEGER NOT NULL,
-            rank TEXT NOT NULL DEFAULT '',
-            selectedAt TEXT NOT NULL DEFAULT (datetime('now'))
         );
         """)
     await db.execute("""
@@ -1508,7 +1418,14 @@ async def applySchema(
             appliedAt TEXT NOT NULL DEFAULT (datetime('now'))
         );
         """)
-    # Hot-path indexes
+    # Hot-path indexes
+    await db.execute("""
+        CREATE TABLE IF NOT EXISTS voice_chat_channels (
+            channelId INTEGER PRIMARY KEY,
+            channelType TEXT NOT NULL,
+            createdAt TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
     indexStatements = (
         "CREATE INDEX IF NOT EXISTS idx_sessions_status ON sessions(status)",
         "CREATE INDEX IF NOT EXISTS idx_attendees_session_exam ON attendees(sessionId, examGrade)",
@@ -1535,21 +1452,11 @@ async def applySchema(
         "CREATE INDEX IF NOT EXISTS idx_points_pending_processed_user ON points_pending(processedAt, userId)",
         "CREATE INDEX IF NOT EXISTS idx_roblox_identity_username ON roblox_identity_links(robloxUsername)",
         "CREATE INDEX IF NOT EXISTS idx_roblox_identity_updated ON roblox_identity_links(updatedAt)",
-        "CREATE INDEX IF NOT EXISTS idx_jane_identity_link_attempts_expires ON jane_identity_link_attempts(expiresAt)",
-        "CREATE INDEX IF NOT EXISTS idx_jane_identity_settings_unverified ON jane_identity_guild_settings(unverifiedRoleId)",
-        "CREATE INDEX IF NOT EXISTS idx_jane_identity_role_rules_guild ON jane_identity_role_rules(guildId, groupId)",
-        "CREATE INDEX IF NOT EXISTS idx_jane_identity_name_rules_guild ON jane_identity_name_rules(guildId, groupId)",
         "CREATE INDEX IF NOT EXISTS idx_orbat_mirror_username ON orbat_member_mirror(robloxUsernameKey, active)",
         "CREATE INDEX IF NOT EXISTS idx_orbat_mirror_discord ON orbat_member_mirror(discordUserId, active)",
         "CREATE INDEX IF NOT EXISTS idx_orbat_mirror_sheet_active ON orbat_member_mirror(sheetKey, active)",
         "CREATE INDEX IF NOT EXISTS idx_orbat_mirror_location ON orbat_member_mirror(spreadsheetId, sheetName, rowNumber)",
         "CREATE INDEX IF NOT EXISTS idx_orbat_mirror_synced ON orbat_member_mirror(lastSyncedAt)",
-        "CREATE INDEX IF NOT EXISTS idx_cohost_requests_status ON cohost_requests(status)",
-        "CREATE INDEX IF NOT EXISTS idx_cohost_volunteers_message_join ON cohost_volunteers(messageId, joinTime)",
-        "CREATE INDEX IF NOT EXISTS idx_cohost_history_guild_user ON cohost_history(guildId, userId)",
-        "CREATE INDEX IF NOT EXISTS idx_cohost_history_guild_event ON cohost_history(guildId, eventType)",
-        "CREATE INDEX IF NOT EXISTS idx_cohost_history_selected ON cohost_history(selectedAt)",
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_cohost_history_request_user ON cohost_history(requestMessageId, userId)",
         "CREATE INDEX IF NOT EXISTS idx_scheduled_events_status_time ON scheduled_events(status, eventAtUtc)",
         "CREATE INDEX IF NOT EXISTS idx_scheduled_events_message ON scheduled_events(messageId)",
         "CREATE INDEX IF NOT EXISTS idx_scheduled_event_rsvps_event_response ON scheduled_event_rsvps(eventId, response, updatedAt)",

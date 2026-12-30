@@ -10,7 +10,6 @@ from typing import Any, Optional
 import config
 from db.sqlite import fetchAll, runWriteTransaction
 from features.staff.departmentOrbat.layouts import loadDepartmentLayouts
-from features.staff.sessions.Roblox import roverIdentity
 
 from .a1 import columnIndex, indexToColumn, normalizeColumn
 from .multiEngine import getMultiOrbatEngine
@@ -571,7 +570,6 @@ async def persistOrbatMirrorSnapshot(snapshot: dict[str, Any]) -> dict[str, Any]
     skippedSheets = 0
     failedSheets = 0
     memberRows = 0
-    linkedDiscordIds: set[int] = set()
     nowIso = _nowIso()
 
     async def _write(db):
@@ -666,57 +664,6 @@ async def persistOrbatMirrorSnapshot(snapshot: dict[str, Any]) -> dict[str, Any]
                             if _asInt(row.get("rowNumber"), 0) > 0
                         ],
                     )
-
-                    identityParams = []
-                    for row in rows:
-                        discordId = _asInt(row.get("discordUserId"), 0)
-                        username = _cleanRobloxUsername(row.get("robloxUsername"))
-                        if discordId <= 0 or not username:
-                            continue
-                        linkedDiscordIds.add(discordId)
-                        identityParams.append(
-                            (
-                                discordId,
-                                row.get("robloxUserId"),
-                                username,
-                                f"orbat-mirror:{sheetKey}"[:80],
-                                0,
-                                70,
-                                nowIso,
-                            )
-                        )
-                    if identityParams:
-                        await db.executemany(
-                            """
-                            INSERT INTO roblox_identity_links
-                                (discordUserId, robloxUserId, robloxUsername, source, guildId, confidence, updatedAt)
-                            VALUES (?, ?, ?, ?, ?, ?, ?)
-                            ON CONFLICT(discordUserId) DO UPDATE SET
-                                robloxUserId = COALESCE(roblox_identity_links.robloxUserId, excluded.robloxUserId),
-                                robloxUsername = CASE
-                                    WHEN roblox_identity_links.confidence <= excluded.confidence
-                                    THEN excluded.robloxUsername
-                                    ELSE roblox_identity_links.robloxUsername
-                                END,
-                                source = CASE
-                                    WHEN roblox_identity_links.confidence <= excluded.confidence
-                                    THEN excluded.source
-                                    ELSE roblox_identity_links.source
-                                END,
-                                guildId = CASE
-                                    WHEN roblox_identity_links.confidence <= excluded.confidence
-                                    THEN excluded.guildId
-                                    ELSE roblox_identity_links.guildId
-                                END,
-                                confidence = MAX(roblox_identity_links.confidence, excluded.confidence),
-                                updatedAt = CASE
-                                    WHEN roblox_identity_links.confidence <= excluded.confidence
-                                    THEN excluded.updatedAt
-                                    ELSE roblox_identity_links.updatedAt
-                                END
-                            """,
-                            identityParams,
-                        )
             else:
                 failedSheets += 1
 
@@ -758,8 +705,6 @@ async def persistOrbatMirrorSnapshot(snapshot: dict[str, Any]) -> dict[str, Any]
             )
 
     await runWriteTransaction(_write)
-    for discordId in linkedDiscordIds:
-        roverIdentity.clearRobloxIdentityCache(discordId)
     return {
         "ok": failedSheets == 0,
         "syncedSheets": syncedSheets,

@@ -11,9 +11,6 @@ from features.staff.sessions.Roblox.roverIdentity import (
     forgetRobloxIdentity,
     getStoredRobloxIdentity,
     getVerifiedRobloxIdentity,
-    rememberKnownRobloxIdentity,
-    rememberLookupResult,
-    rememberRobloxIdentity,
 )
 
 
@@ -28,7 +25,4 @@ __all__ = [
     "forgetRobloxIdentity",
     "getStoredRobloxIdentity",
     "getVerifiedRobloxIdentity",
-    "rememberKnownRobloxIdentity",
-    "rememberLookupResult",
-    "rememberRobloxIdentity",
 ]

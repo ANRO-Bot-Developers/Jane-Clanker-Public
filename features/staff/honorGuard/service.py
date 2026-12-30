@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 import config
 from db.sqlite import execute, executeReturnId, fetchAll, fetchOne
 from features.staff.honorGuard.rendering import _mentionUser, _formatPoints
-from features.staff.sessions.Roblox import robloxUsers, roverIdentity
+from features.staff.sessions.Roblox import robloxUsers
 
 
 @dataclass(slots=True, frozen=True)
@@ -96,24 +96,6 @@ async def _buildUserText(users: list[dict], guildId: int) -> str:
             username = ""
         usernames.append(username)
     return ", ".join(usernames)
-
-async def _rememberHonorGuardIdentity(
-    *,
-    userId: int,
-    robloxUsername: str,
-    guildId: int,
-    source: str,
-) -> None:
-    if int(userId or 0) <= 0 or not str(robloxUsername or "").strip():
-        return
-    await roverIdentity.rememberKnownRobloxIdentity(
-        int(userId),
-        str(robloxUsername or "").strip(),
-        source=source,
-        guildId=int(guildId or 0),
-        confidence=80,
-    )
-
 
 def _normalizeKey(value: object) -> str:
     return "".join(ch for ch in str(value or "").lower() if ch.isalnum())

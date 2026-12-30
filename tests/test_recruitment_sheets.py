@@ -269,6 +269,123 @@ class RecruitmentSheetWriterTests(unittest.TestCase):
         formatRows.assert_called_once_with(service, [10, 30], sheetId=77)
         formatRange.assert_not_called()
 
+    def test_approved_log_member_outcomes_report_row_and_before_after(self) -> None:
+        aggregate = {
+            "alpha": {
+                "robloxUsername": "Alpha",
+                "pointsDelta": 3,
+                "patrolDelta": 1,
+                "hostedPatrolDelta": 0,
+            }
+        }
+        currentByRow = {
+            10: {
+                "rsRank": "Recruiter",
+                "monthly": "12",
+                "allTime": "40",
+                "patrols": "3",
+                "quota": "Incomplete",
+            }
+        }
+
+        outcomes = sheets._buildApprovedLogMemberOutcomes(
+            aggregate,
+            {10: aggregate["alpha"]},
+            currentByRow,
+            insertedKeys=set(),
+        )
+
+        self.assertEqual(
+            outcomes,
+            [
+                {
+                    "robloxUsername": "Alpha",
+                    "status": "updated",
+                    "row": 10,
+                    "monthlyBefore": 12,
+                    "monthlyAfter": 15,
+                    "patrolsBefore": 3,
+                    "patrolsAfter": 4,
+                }
+            ],
+        )
+
+    def test_approved_log_member_outcomes_flag_inserted_and_missing_rows(self) -> None:
+        aggregate = {
+            "alpha": {"robloxUsername": "Alpha", "pointsDelta": 2},
+            "bravo": {"robloxUsername": "Bravo", "pointsDelta": 2},
+        }
+
+        outcomes = sheets._buildApprovedLogMemberOutcomes(
+            aggregate,
+            {57: aggregate["alpha"]},
+            {57: {"rsRank": "Recruiter", "monthly": "0", "patrols": "0"}},
+            insertedKeys={"alpha", "bravo"},
+        )
+
+        byName = {item["robloxUsername"]: item for item in outcomes}
+        self.assertEqual(byName["Alpha"]["status"], "inserted")
+        self.assertEqual(byName["Alpha"]["row"], 57)
+        self.assertEqual(byName["Bravo"], {"robloxUsername": "Bravo", "status": "not-found"})
+
+    def test_apply_approved_logs_batch_reports_members_it_could_not_place(self) -> None:
+        aggregate = {"alpha": {"robloxUsername": "Alpha", "pointsDelta": 2}}
+
+        with (
+            patch.object(sheets, "_getService", return_value=MagicMock()),
+            patch.object(sheets, "_spreadsheetId", return_value="sheet-id"),
+            patch.object(sheets, "_getSheetTabId", return_value=77),
+            patch.object(sheets, "_loadHeaderMap", return_value={}),
+            patch.object(sheets, "_aggregateApprovedLogUpdates", return_value=aggregate),
+            patch.object(sheets, "_loadWritableMemberRowsByUsername", return_value={}),
+            patch.object(sheets, "_resolveApprovedLogRows", return_value={}),
+        ):
+            result = sheets.applyApprovedLogsBatch(
+                [{"robloxUsername": "Alpha", "pointsDelta": 2}],
+                organizeAfter=False,
+            )
+
+        self.assertEqual(result["updatedRows"], 0)
+        self.assertEqual(
+            result["members"],
+            [{"robloxUsername": "Alpha", "status": "not-found"}],
+        )
+
+    def test_apply_approved_logs_batch_keeps_written_outcome_when_cleanup_fails(self) -> None:
+        aggregate = {"alpha": {"robloxUsername": "Alpha", "pointsDelta": 2}}
+        header = {"robloxUsername": "B"}
+
+        with (
+            patch.object(sheets, "_getService", return_value=MagicMock()),
+            patch.object(sheets, "_spreadsheetId", return_value="sheet-id"),
+            patch.object(sheets, "_getSheetTabId", return_value=77),
+            patch.object(sheets, "_loadHeaderMap", return_value=header),
+            patch.object(sheets, "_aggregateApprovedLogUpdates", return_value=aggregate),
+            patch.object(sheets, "_loadWritableMemberRowsByUsername", return_value={"alpha": 10}),
+            patch.object(sheets, "_resolveApprovedLogRows", return_value={10: aggregate["alpha"]}),
+            patch.object(
+                sheets,
+                "_loadApprovedLogCurrentRows",
+                return_value={10: {"rsRank": "Recruiter", "monthly": "1", "patrols": "0"}},
+            ),
+            patch.object(sheets, "_buildApprovedLogBatchData", return_value=([], [10])),
+            patch.object(sheets, "_zeroFillColumnRange", return_value=("D", "F")),
+            patch.object(
+                sheets,
+                "_fillEmptyCellsWithZero",
+                side_effect=RuntimeError("quota exceeded"),
+            ),
+            patch.object(sheets, "_applyRecruitmentRowsFormattingForRowSet"),
+        ):
+            result = sheets.applyApprovedLogsBatch(
+                [{"robloxUsername": "Alpha", "pointsDelta": 2}],
+                organizeAfter=False,
+            )
+
+        self.assertEqual(result["updatedRows"], 1)
+        self.assertEqual(result["members"][0]["status"], "updated")
+        self.assertIn("quota exceeded", result["cleanupError"])
+
 
 if __name__ == "__main__":
     unittest.main()

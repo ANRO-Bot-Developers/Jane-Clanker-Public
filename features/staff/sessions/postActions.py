@@ -151,6 +151,14 @@ async def applyRecruitmentOrientationBonus(
                     f"Recruit: <@{int(recruitUserId)}> | Recruiters: {_mentionList(recruiterUserIds)} | Bonus each: +{int(bonus)}"
                 ),
             )
+        await recruitmentOutputs.sendRecruitmentAuditOutcome(
+            bot,
+            action="Orientation auto bonus",
+            authorizedBy="orientation auto bonus",
+            requestedBy="orientation workflow",
+            sheetResults=[syncResult],
+            details=f"Recruit: <@{int(recruitUserId)}> | Bonus each: +{int(bonus)}",
+        )
 
 
 async def reconcileRecruitmentOrientationBonusesForSession(

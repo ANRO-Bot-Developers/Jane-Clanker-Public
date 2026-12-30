@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence
 
@@ -322,16 +323,6 @@ async def _resolveDisplayNameFallbacks(
             matched = usernameByLookupKey.get(sheetRules.usernameLookupKey(candidate))
             if not matched:
                 continue
-            try:
-                await robloxUsers.rememberRobloxIdentity(
-                    userId,
-                    matched,
-                    source="discord-nickname",
-                    guildId=getattr(config, "recruitmentSourceGuildId", getattr(config, "serverId", 0)),
-                    confidence=70,
-                )
-            except Exception:
-                log.exception("Failed to store internal Roblox identity link for Discord user %s.", userId)
             resolved[int(userId)] = matched
             break
     return resolved
@@ -445,6 +436,40 @@ def buildAnrorsSheetUpdates(
     return updates
 
 
+def _memberOutcomes(
+    entries: Sequence[SheetLogEntry],
+    usernameByDiscordId: Mapping[int, str],
+    sheetMembers: Sequence[Mapping[str, Any]],
+    *,
+    unreportedStatus: str,
+) -> list[dict[str, Any]]:
+    # One outcome per requested Discord user, so the audit post can say who was
+    # written where and who was not.
+    sheetByKey = {
+        sheetRules.usernameLookupKey(member.get("robloxUsername")): member
+        for member in sheetMembers or []
+        if isinstance(member, Mapping)
+    }
+    outcomes: list[dict[str, Any]] = []
+    for userId in uniqueDiscordUserIds(entries):
+        robloxUsername = str(usernameByDiscordId.get(int(userId)) or "").strip()
+        if not robloxUsername:
+            outcomes.append({"discordUserId": userId, "status": "no-roblox-username"})
+            continue
+        sheetMember = sheetByKey.get(sheetRules.usernameLookupKey(robloxUsername))
+        if sheetMember is None:
+            outcomes.append(
+                {
+                    "discordUserId": userId,
+                    "robloxUsername": robloxUsername,
+                    "status": unreportedStatus,
+                }
+            )
+            continue
+        outcomes.append({"discordUserId": userId, **sheetMember})
+    return outcomes
+
+
 async def syncApprovedLogEntriesToSheet(
     entries: Sequence[SheetLogEntry | Mapping[str, Any]],
     *,
@@ -459,13 +484,24 @@ async def syncApprovedLogEntriesToSheet(
         return {"updatedUsers": 0, "updatedRows": 0, "organized": 0}
     configured = bool(getattr(config, "recruitmentSpreadsheetId", "")) if sheetConfigured is None else bool(sheetConfigured)
     if not configured:
-        return {"updatedUsers": 0, "updatedRows": 0, "organized": 0, "skipped": "missing-spreadsheet"}
+        return {
+            "updatedUsers": 0,
+            "updatedRows": 0,
+            "organized": 0,
+            "skipped": "missing-spreadsheet",
+            "members": [
+                {"discordUserId": userId, "status": "skipped", "reason": "missing-spreadsheet"}
+                for userId in uniqueDiscordUserIds(normalized)
+            ],
+        }
 
     normalizedUserIds = [entry.discordUserId for entry in normalized]
+    startedAt = time.monotonic()
     usernameByDiscordId = await resolveRobloxUsernamesForDiscordIds(
         normalizedUserIds,
         botClient=botClient,
     )
+    usernamesResolvedAt = time.monotonic()
     unresolved = [
         int(userId)
         for userId in normalizeDiscordUserIds(normalizedUserIds)
@@ -480,6 +516,7 @@ async def syncApprovedLogEntriesToSheet(
             "organized": 0,
             "skipped": "no-roblox-usernames",
             "unresolvedUsers": unresolved,
+            "members": _memberOutcomes(normalized, usernameByDiscordId, [], unreportedStatus="unknown"),
         }
 
     try:
@@ -488,19 +525,38 @@ async def syncApprovedLogEntriesToSheet(
             updates,
             bool(organizeAfter),
         )
+        log.info(
+            "Recruitment sheet sync timing: username lookup %.1fs, sheet write %.1fs (%d users).",
+            usernamesResolvedAt - startedAt,
+            time.monotonic() - usernamesResolvedAt,
+            len(updates),
+        )
+        result = dict(result or {})
+        result["members"] = _memberOutcomes(
+            normalized,
+            usernameByDiscordId,
+            result.get("members") or [],
+            unreportedStatus="unknown",
+        )
         if unresolved:
-            result = dict(result or {})
             result["skipped"] = "partial-no-roblox-usernames"
             result["unresolvedUsers"] = unresolved
         return result
-    except Exception:
+    except Exception as exc:
         affected = ", ".join(
             f"{entry.discordUserId}:{usernameByDiscordId.get(int(entry.discordUserId), '?')}"
             for entry in normalized
             if int(entry.discordUserId) in usernameByDiscordId
         )
         log.exception("Recruitment sheet batch sync failed for %s", affected or "unresolved users")
-        return {"updatedUsers": 0, "updatedRows": 0, "organized": 0, "error": "sheet-sync-failed"}
+        return {
+            "updatedUsers": 0,
+            "updatedRows": 0,
+            "organized": 0,
+            "error": "sheet-sync-failed",
+            "errorDetail": f"{exc.__class__.__name__}: {exc}",
+            "members": _memberOutcomes(normalized, usernameByDiscordId, [], unreportedStatus="error"),
+        }
 
 
 async def syncApprovedLogsToSheet(
@@ -561,3 +617,169 @@ async def sendRecruitmentSheetChangeLog(
         )
     except Exception:
         log.exception("Failed to post recruitment ORBAT audit log.")
+
+
+_auditOk = "\N{WHITE HEAVY CHECK MARK}"
+_auditWarn = "\N{WARNING SIGN}\N{VARIATION SELECTOR-16}"
+_auditFail = "\N{CROSS MARK}"
+_auditArrow = "\N{RIGHTWARDS ARROW}"
+_auditOutcomeFieldLimit = 1024
+_auditOutcomeMaxFields = 5
+
+
+def _auditMemberLabel(member: Mapping[str, Any]) -> str:
+    userId = _toInt(member.get("discordUserId"))
+    robloxUsername = str(member.get("robloxUsername") or "").strip()
+    mention = f"<@{userId}>" if userId > 0 else "Unknown user"
+    return f"{mention} ({robloxUsername})" if robloxUsername else mention
+
+
+def _auditMemberLine(member: Mapping[str, Any]) -> tuple[str, str]:
+    label = _auditMemberLabel(member)
+    status = str(member.get("status") or "").strip().lower()
+    if status in {"updated", "inserted"}:
+        values = (
+            f"monthly {_toInt(member.get('monthlyBefore'))} {_auditArrow} {_toInt(member.get('monthlyAfter'))}, "
+            f"patrols {_toInt(member.get('patrolsBefore'))} {_auditArrow} {_toInt(member.get('patrolsAfter'))}"
+        )
+        row = _toInt(member.get("row"))
+        if status == "inserted":
+            return "warn", (
+                f"{_auditWarn} {label} NEW ROW {row} created, no existing row matched this username: {values}"
+            )
+        return "ok", f"{_auditOk} {label} row {row}: {values}"
+    if status == "no-roblox-username":
+        return "fail", f"{_auditFail} {label}: NOT UPDATED, no Roblox username could be resolved"
+    if status == "not-found":
+        return "fail", f"{_auditFail} {label}: NOT UPDATED, not on the sheet and a row could not be created"
+    if status == "error":
+        return "fail", f"{_auditFail} {label}: NOT UPDATED, sheet write failed"
+    if status == "skipped":
+        reason = str(member.get("reason") or "").strip() or "no reason given"
+        return "fail", f"{_auditFail} {label}: NOT UPDATED, sync skipped ({reason})"
+    return "warn", f"{_auditWarn} {label}: outcome was not reported by the sheet writer"
+
+
+def _chunkAuditLines(lines: Sequence[str]) -> list[str]:
+    chunks: list[str] = []
+    current = ""
+    shown = 0
+    for line in lines:
+        candidate = f"{current}\n{line}" if current else line
+        if len(candidate) > _auditOutcomeFieldLimit and current:
+            chunks.append(current)
+            if len(chunks) >= _auditOutcomeMaxFields:
+                current = ""
+                break
+            candidate = line
+        current = candidate[:_auditOutcomeFieldLimit]
+        shown += 1
+    if current:
+        chunks.append(current)
+    hidden = len(lines) - shown
+    if hidden > 0 and chunks:
+        suffix = f"\n...and {hidden} more not shown"
+        chunks[-1] = f"{chunks[-1][: _auditOutcomeFieldLimit - len(suffix)]}{suffix}"
+    return chunks
+
+
+def buildRecruitmentAuditEmbed(
+    *,
+    action: str,
+    authorizedBy: str,
+    requestedBy: str = "",
+    requestMessageUrl: str = "",
+    sheetResults: Sequence[Mapping[str, Any]],
+    details: str = "",
+    error: str = "",
+) -> discord.Embed:
+    severities: list[str] = []
+    lines: list[str] = []
+    errors: list[str] = [str(error).strip()] if str(error or "").strip() else []
+    for result in sheetResults or []:
+        if not isinstance(result, Mapping):
+            continue
+        members = [member for member in result.get("members") or [] if isinstance(member, Mapping)]
+        for member in members:
+            severity, line = _auditMemberLine(member)
+            severities.append(severity)
+            lines.append(line)
+        if result.get("error"):
+            errors.append(str(result.get("errorDetail") or result.get("error")))
+            severities.append("fail")
+        elif result.get("skipped") and not members:
+            errors.append(f"Sync skipped ({result.get('skipped')})")
+            severities.append("fail")
+        if result.get("cleanupError"):
+            errors.append(
+                f"Values were written, but sorting/formatting afterwards failed: {result.get('cleanupError')}"
+            )
+            severities.append("warn")
+
+    if errors and not severities:
+        severities.append("fail")
+    if not severities:
+        title, color = "Recruitment ORBAT not edited", discord.Color.light_grey()
+        lines.append("No sheet edit was needed for this action.")
+    elif "ok" not in severities and "warn" not in severities:
+        title, color = "Recruitment ORBAT NOT updated", discord.Color.red()
+    elif "fail" in severities or "warn" in severities:
+        title, color = "Recruitment ORBAT updated with problems", discord.Color.orange()
+    else:
+        title, color = "Recruitment ORBAT updated", discord.Color.green()
+
+    authorizedText = str(authorizedBy or "").strip() or "system"
+    requestUrl = str(requestMessageUrl or "").strip()
+    embed = discord.Embed(title=title, color=color, timestamp=discord.utils.utcnow())
+    embed.add_field(name="Action", value=str(action or "Unknown")[:1024], inline=False)
+    embed.add_field(name="Requested By", value=(str(requestedBy or "").strip() or authorizedText)[:1024], inline=False)
+    embed.add_field(name="Authorized By", value=authorizedText[:1024], inline=False)
+    embed.add_field(
+        name="Request Message",
+        value=f"[Open message]({requestUrl})" if requestUrl else "N/A",
+        inline=False,
+    )
+    if str(details or "").strip():
+        embed.add_field(name="Details", value=str(details).strip()[:1024], inline=False)
+    for index, chunk in enumerate(_chunkAuditLines(lines)):
+        embed.add_field(name="Outcome" if index == 0 else "Outcome (cont.)", value=chunk, inline=False)
+    if errors:
+        embed.add_field(name="Error", value="\n".join(errors)[:1024], inline=False)
+    return embed
+
+
+async def sendRecruitmentAuditOutcome(
+    botClient: discord.Client,
+    *,
+    action: str,
+    authorizedBy: str,
+    requestedBy: str = "",
+    requestMessageUrl: str = "",
+    sheetResults: Sequence[Mapping[str, Any]],
+    details: str = "",
+    error: str = "",
+) -> None:
+    # Recruitment-only audit trail that also records failed and partial edits.
+    try:
+        channelId = _toInt(getattr(config, "recruitmentAuditChannelId", 0))
+        if channelId <= 0:
+            return
+        channel = botClient.get_channel(channelId)
+        if channel is None:
+            channel = await botClient.fetch_channel(channelId)
+        if not isinstance(channel, (discord.TextChannel, discord.Thread)):
+            log.warning("Recruitment audit channel %s is not a text channel or thread.", channelId)
+            return
+        await channel.send(
+            embed=buildRecruitmentAuditEmbed(
+                action=action,
+                authorizedBy=authorizedBy,
+                requestedBy=requestedBy,
+                requestMessageUrl=requestMessageUrl,
+                sheetResults=sheetResults,
+                details=details,
+                error=error,
+            )
+        )
+    except Exception:
+        log.exception("Failed to post recruitment audit outcome.")

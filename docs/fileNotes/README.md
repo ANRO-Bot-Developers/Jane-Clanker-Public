@@ -14,7 +14,6 @@ Current notes:
 
 - [bgIntelligence.md](bgIntelligence.md)
 - [botPy.md](botPy.md)
-- [janeIdentity.md](janeIdentity.md)
 - [recruitmentSheets.md](recruitmentSheets.md)
 - [serverSafetyCog.md](serverSafetyCog.md)
 - [sqlite.md](sqlite.md)

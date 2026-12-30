@@ -131,7 +131,6 @@ def slashPermissionHint(path: str) -> str:
         applicationPanelRoles.append(hrRoleId)
 
     hints: dict[str, str] = {
-        "/cohost": f"Cohost roles required ({runtimePermissions.formatRoleIds(cohostRoles)}).",
         "/recruitment": (
             f"Recruiter role required ({runtimePermissions.formatRoleIds([recruiterRoleId] if recruiterRoleId > 0 else [])})."
         ),
@@ -336,11 +335,11 @@ def _categorizeSlashPath(path: str) -> str:
         "/post-role-menu",
     )):
         return "general"
-    if normalized.startswith(("/cohost", "/schedule-event", "/events", "/best-of")):
+    if normalized.startswith(("/schedule-event", "/events", "/best-of")):
         return "sessions"
     if normalized.startswith(("/recruitment", "/recruitment-time-log", "/recruitment-patrol", "/orbat-request", "/loa-request", "/division-clockin")):
         return "recruitment"
-    if normalized.startswith(("/bg-add", "/bg-flag", "/bg-intel")):
+    if normalized.startswith(("/bg-add", "/bg-flag", "/bg-intel", "/tase-check", "/bc")):
         return "bg"
     if normalized.startswith(("/applications", "/applications-hub-post", "/applications-hub-post-all", "/apps ", "/apps")):
         return "applications"

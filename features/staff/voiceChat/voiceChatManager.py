@@ -5,13 +5,13 @@ import logging
 import re
 
 import discord
-from discord import CategoryChannel, Interaction, Member, VoiceChannel
+from discord import CategoryChannel, Interaction, Member, StageChannel, VoiceChannel
 from discord.ext import commands
 
-import config
 import runtime.interaction as interactionRuntime
 from runtime import taskBudgeter
 from config import permanentVoiceChatChannelIds, serverId, voiceChannelCreationCategory
+from db.sqlite import execute, fetchAll
 from features.staff.voiceChat.breakRoomPerms import getBreakroomPerms
 from features.staff.voiceChat.gameNightPerms import getGameNightPerms
 from features.staff.voiceChat.shiftPerms import getShiftPerms
@@ -53,16 +53,23 @@ _STATIC_CHANNEL_LAYOUT = (
     "Site Command Office",
 )
 _STATIC_CHANNEL_NAMES = {name.casefold() for name in _STATIC_CHANNEL_LAYOUT}
+_TEMP_CHANNEL_NAME_SUFFIX = " (Temp)"
+# The suffix is optional so channels created before it was added are still recognised.
 _TEMP_CHANNEL_NAME_PATTERNS: dict[str, re.Pattern[str]] = {
-    "Shift": re.compile(r"^Shift Comms (?P<number>\d+)$", re.IGNORECASE),
-    "Gamenight": re.compile(r"^Gamenight (?P<number>\d+)$", re.IGNORECASE),
-    "Breakroom": re.compile(r"^Break Room (?P<number>\d+)$", re.IGNORECASE),
-    "Supervisor comms": re.compile(r"^Supervisor comms (?P<number>\d+)$", re.IGNORECASE),
+    "Shift": re.compile(r"^Shift Comms (?P<number>\d+)(?: \(Temp\))?$", re.IGNORECASE),
+    "Gamenight": re.compile(r"^Gamenight (?P<number>\d+)(?: \(Temp\))?$", re.IGNORECASE),
+    "Breakroom": re.compile(r"^Break Room (?P<number>\d+)(?: \(Temp\))?$", re.IGNORECASE),
+    "Supervisor comms": re.compile(
+        r"^Supervisor (?:comms|Communications) (?P<number>\d+)(?: \(Temp\))?$",
+        re.IGNORECASE,
+    ),
 }
 
 _onlineVoiceChatsTotal = 0
 _onlineVoiceChatsTable = {voiceChatType: [] for voiceChatType in _TRACKED_VOICE_CHAT_TYPES}
 _rebalanceLock = asyncio.Lock()
+# Only channels Jane created herself are ever deleted; ids persist across restarts.
+_createdVoiceChannelIds: set[int] = set()
 
 
 async def _safeEphemeral(interaction: Interaction | None, message: str) -> None:
@@ -99,7 +106,33 @@ def isManagedVoiceChannel(channel: VoiceChannel | None) -> bool:
         return False
     if int(getattr(channel, "category_id", 0) or 0) != int(voiceChannelCreationCategory):
         return False
+    if int(channel.id) not in _createdVoiceChannelIds:
+        return False
     return not isPermanentChannel(channel)
+
+
+async def loadCreatedVoiceChannelIds() -> None:
+    rows = await fetchAll("SELECT channelId FROM voice_chat_channels")
+    _createdVoiceChannelIds.clear()
+    _createdVoiceChannelIds.update(int(row["channelId"]) for row in rows)
+
+
+async def recordCreatedVoiceChannel(channelType: str, voiceChannel: VoiceChannel) -> None:
+    _createdVoiceChannelIds.add(int(voiceChannel.id))
+    await execute(
+        "INSERT OR REPLACE INTO voice_chat_channels (channelId, channelType) VALUES (?, ?)",
+        (int(voiceChannel.id), channelType),
+    )
+
+
+async def _forgetCreatedVoiceChannel(voiceChannel: VoiceChannel) -> None:
+    if int(voiceChannel.id) not in _createdVoiceChannelIds:
+        return
+    _createdVoiceChannelIds.discard(int(voiceChannel.id))
+    await execute(
+        "DELETE FROM voice_chat_channels WHERE channelId = ?",
+        (int(voiceChannel.id),),
+    )
 
 
 def _trackedVoiceChatTypes() -> dict[str, list[VoiceChannel]]:
@@ -168,7 +201,7 @@ def _nextVoiceChannelNumber(channelType: str, existingChannels: list[VoiceChanne
 def _nextVoiceChannelName(channelType: str, existingChannels: list[VoiceChannel]) -> str:
     channelPrefix = _VOICE_CHAT_NAME_PREFIXES[channelType]
     channelNumber = _nextVoiceChannelNumber(channelType, existingChannels)
-    return f"{channelPrefix} {channelNumber}"
+    return f"{channelPrefix} {channelNumber}{_TEMP_CHANNEL_NAME_SUFFIX}"
 
 
 async def syncTrackedVoiceChats(
@@ -177,6 +210,7 @@ async def syncTrackedVoiceChats(
     rebalance: bool = False,
 ) -> dict[str, list[VoiceChannel]]:
     resetVoiceChatsTable()
+    await loadCreatedVoiceChannelIds()
     guild = _getVoiceChatGuild(bot)
     category = _getVoiceChatCategory(guild)
     if category is None:
@@ -192,6 +226,17 @@ async def syncTrackedVoiceChats(
     return _trackedVoiceChatTypes()
 
 
+def _tempChannelSortKey(channel: VoiceChannel) -> tuple[int, int, int]:
+    channelType = getManagedVoiceChatType(channel)
+    if channelType in _TEMP_VOICE_CHAT_GROUP_ORDER:
+        groupIndex = _TEMP_VOICE_CHAT_GROUP_ORDER.index(channelType)
+        channelNumber = _extractChannelNumber(channelType, str(channel.name or ""))
+    else:
+        groupIndex = len(_TEMP_VOICE_CHAT_GROUP_ORDER)
+        channelNumber = 0
+    return groupIndex, channelNumber, int(channel.id)
+
+
 async def _rebalanceVoiceChatCategory(bot: commands.Bot) -> None:
     if _rebalanceLock.locked():
         log.info("Voice chat category rebalance skipped; another rebalance is already running.")
@@ -199,83 +244,67 @@ async def _rebalanceVoiceChatCategory(bot: commands.Bot) -> None:
 
     guild = _getVoiceChatGuild(bot)
     category = _getVoiceChatCategory(guild)
-    if category is None:
+    if guild is None or category is None:
         return
 
     async with _rebalanceLock:
-        orderedChannels = list(category.channels)
-        if not orderedChannels:
+        # Text channels (e.g. music-commands) sort separately above voice and stay untouched.
+        orderedChannels = sorted(
+            (
+                channel
+                for channel in category.channels
+                if isinstance(channel, (VoiceChannel, StageChannel))
+            ),
+            key=lambda channel: (int(channel.position), int(channel.id)),
+        )
+        # Jane only moves temp channels she created and can manage; everything
+        # else keeps its place and the temp channels are parked below it.
+        tempChannels = sorted(
+            (
+                channel
+                for channel in orderedChannels
+                if isManagedVoiceChannel(channel) and channel.permissions_for(guild.me).manage_channels
+            ),
+            key=_tempChannelSortKey,
+        )
+        if not tempChannels:
             return
 
-        staticChannelsByName = {
-            str(channel.name).casefold(): channel
-            for channel in orderedChannels
-            if str(channel.name).casefold() in _STATIC_CHANNEL_NAMES
-        }
-        tempChannelsByType: dict[str, list[discord.abc.GuildChannel]] = {
-            channelType: [] for channelType in _TEMP_VOICE_CHAT_GROUP_ORDER
-        }
-        remainderChannels: list[discord.abc.GuildChannel] = []
+        tempChannelIds = {int(channel.id) for channel in tempChannels}
+        fixedChannels = [channel for channel in orderedChannels if int(channel.id) not in tempChannelIds]
+        if [int(channel.id) for channel in orderedChannels] == [
+            int(channel.id) for channel in (*fixedChannels, *tempChannels)
+        ]:
+            return
 
-        for channel in orderedChannels:
-            channelName = str(channel.name or "").casefold()
-            if channelName in _STATIC_CHANNEL_NAMES:
-                continue
-            if isinstance(channel, VoiceChannel):
-                channelType = getManagedVoiceChatType(channel)
-                if channelType is not None and channelType in tempChannelsByType:
-                    tempChannelsByType[channelType].append(channel)
-                    continue
-            remainderChannels.append(channel)
-
-        desiredOrder: list[discord.abc.GuildChannel] = []
-        for staticName in _STATIC_CHANNEL_LAYOUT:
-            staticChannel = staticChannelsByName.get(staticName.casefold())
-            if staticChannel is not None:
-                desiredOrder.append(staticChannel)
-        for channelType in _TEMP_VOICE_CHAT_GROUP_ORDER:
-            desiredOrder.extend(
-                sorted(
-                    tempChannelsByType[channelType],
-                    key=lambda channel: (
-                        _extractChannelNumber(channelType, str(channel.name or "")),
-                        int(getattr(channel, "id", 0) or 0),
-                    ),
-                )
+        if fixedChannels:
+            firstTempPosition = max(int(channel.position) for channel in fixedChannels) + 1
+        else:
+            firstTempPosition = min(int(channel.position) for channel in tempChannels)
+        payload = [
+            {"id": int(channel.id), "position": firstTempPosition + index}
+            for index, channel in enumerate(tempChannels)
+        ]
+        try:
+            await taskBudgeter.runLowPriorityDiscord(
+                lambda: bot.http.bulk_channel_update(guild.id, payload)
             )
-        desiredOrder.extend(remainderChannels)
-
-        currentOrderIds = [int(channel.id) for channel in orderedChannels]
-        desiredOrderIds = [int(channel.id) for channel in desiredOrder]
-        if currentOrderIds == desiredOrderIds:
-            return
-
-        targetPositions = sorted(int(channel.position) for channel in orderedChannels)
-        plannedEdits: list[tuple[discord.abc.GuildChannel, int]] = []
-        for index, channel in enumerate(desiredOrder):
-            targetPosition = targetPositions[index]
-            if int(getattr(channel, "position", 0) or 0) != targetPosition:
-                plannedEdits.append((channel, targetPosition))
-
-        maxEdits = max(0, int(getattr(config, "voiceChatRebalanceMaxPositionEdits", 4) or 4))
-        editDelaySec = max(0.0, float(getattr(config, "voiceChatRebalanceEditDelaySec", 1.25) or 1.25))
-        editsToRun = plannedEdits[:maxEdits]
-        skippedEdits = max(0, len(plannedEdits) - len(editsToRun))
-        for index, (channel, targetPosition) in enumerate(editsToRun):
-            try:
-                await taskBudgeter.runLowPriorityDiscord(
-                    lambda channel=channel, targetPosition=targetPosition: channel.edit(position=targetPosition)
-                )
-                if editDelaySec > 0 and index < len(editsToRun) - 1:
-                    await asyncio.sleep(editDelaySec)
-            except Exception:
-                log.exception("Failed to rebalance voice chat channel order for %s.", channel)
-        if skippedEdits:
+        except discord.Forbidden:
             log.warning(
-                "Voice chat category rebalance stopped after %d position edit(s); %d move(s) left for a later run.",
-                len(editsToRun),
-                skippedEdits,
+                "Voice chat category rebalance skipped; Discord refused to move %d temp channel(s).",
+                len(payload),
             )
+        except Exception:
+            log.exception("Failed to rebalance temp voice chat channel order.")
+
+
+def _allowScreenShare(overwrite: discord.PermissionOverwrite) -> discord.PermissionOverwrite:
+    """Let anyone who can join a temp vc share their screen."""
+    if overwrite.connect is False:
+        return overwrite
+    allowed = discord.PermissionOverwrite.from_pair(*overwrite.pair())
+    allowed.update(stream=True)
+    return allowed
 
 
 async def _createVoiceChannel(
@@ -301,20 +330,44 @@ async def _createVoiceChannel(
     await syncTrackedVoiceChats(bot)
     existingChannels = list(category.voice_channels)
     channelName = _nextVoiceChannelName(channelType, existingChannels)
+    # Discord rejects a create that sets overwrites for permissions Jane lacks
+    # server-wide. Creating bare inherits the category overwrites, and Jane's
+    # Manage Permissions overwrite there lets her apply the rest afterwards.
     try:
-        createdChannel = await category.create_voice_channel(channelName, overwrites=overwrites)
+        createdChannel = await category.create_voice_channel(channelName)
     except Exception:
         log.exception("Failed to create %s vc in %s.", channelType, category)
         return None
 
-    if isinstance(createdChannel, VoiceChannel):
-        _trackVoiceChannel(channelType, createdChannel)
-        await _rebalanceVoiceChatCategory(bot)
-    return createdChannel if isinstance(createdChannel, VoiceChannel) else None
+    if not isinstance(createdChannel, VoiceChannel):
+        return None
+    await recordCreatedVoiceChannel(channelType, createdChannel)
+
+    finalOverwrites = {target: _allowScreenShare(overwrite) for target, overwrite in overwrites.items()}
+    for janeTarget in (guild.me, guild.self_role):
+        inheritedOverwrite = createdChannel.overwrites.get(janeTarget)
+        if inheritedOverwrite is not None:
+            finalOverwrites[janeTarget] = inheritedOverwrite
+    try:
+        await createdChannel.edit(overwrites=finalOverwrites)
+    except Exception:
+        log.exception("Failed to apply %s vc permissions to %s; removing it.", channelType, createdChannel)
+        try:
+            await createdChannel.delete()
+        except Exception:
+            log.exception("Failed to remove %s after its permissions could not be applied.", createdChannel)
+        else:
+            await handleDeletedVoiceChannel(bot, createdChannel)
+        return None
+
+    _trackVoiceChannel(channelType, createdChannel)
+    await _rebalanceVoiceChatCategory(bot)
+    return createdChannel
 
 
 async def handleDeletedVoiceChannel(bot: commands.Bot, deletedChannel: VoiceChannel) -> None:
     _untrackVoiceChannel(deletedChannel)
+    await _forgetCreatedVoiceChannel(deletedChannel)
 
 
 async def deleteVoiceChannel(
@@ -337,7 +390,7 @@ async def deleteVoiceChannel(
         await _safeEphemeral(interaction, "Voice chat was already deleted.")
         return False
     if not isManagedVoiceChannel(liveChannel):
-        await _safeEphemeral(interaction, "That voice chat is static and can't be deleted.")
+        await _safeEphemeral(interaction, "That voice chat wasn't created by Jane and can't be deleted.")
         return False
 
     try:

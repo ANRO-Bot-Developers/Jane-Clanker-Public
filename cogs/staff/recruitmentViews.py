@@ -219,6 +219,15 @@ class RecruitmentReviewView(discord.ui.View):
             details=details,
         )
 
+    def _auditActionLabel(self, submission: Optional[dict]) -> str:
+        if self.submissionType == "recruitment":
+            label = "Recruitment log approved"
+        elif str((submission or {}).get("patrolType") or "solo").strip().lower() == "group":
+            label = "Group patrol approved"
+        else:
+            label = "Solo patrol approved"
+        return f"{label} (submission #{self.submissionId})"
+
     async def _syncRecruitmentSheet(
         self,
         discordUserIds: Sequence[int],
@@ -335,6 +344,7 @@ class RecruitmentReviewView(discord.ui.View):
 
             await _safeInteractionDefer(interaction, ephemeral=True, thinking=True)
 
+            auditPosted = False
             previousState = [child.disabled for child in self.children]
             _setAllButtonsDisabled(self, True)
             if isinstance(interaction.message, discord.Message):
@@ -391,6 +401,16 @@ class RecruitmentReviewView(discord.ui.View):
                                     f"Target: <@{int(submission.get('submitterId') or 0)}> | Points: +{points} | Patrols: +1 | Hosted patrols: +1"
                                 ),
                             )
+                        auditPosted = True
+                        await recruitmentOutputs.sendRecruitmentAuditOutcome(
+                            self.cog.bot,
+                            action=self._auditActionLabel(submission),
+                            authorizedBy=f"<@{interaction.user.id}>",
+                            requestedBy=requestedBy,
+                            requestMessageUrl=requestMessageUrl,
+                            sheetResults=sheetResults,
+                            details=f"Points: +{points}",
+                        )
 
                 updated = await self._getSubmission()
                 if updated and updated.get("status") not in {"APPROVED", "REJECTED"}:
@@ -428,6 +448,16 @@ class RecruitmentReviewView(discord.ui.View):
                     except (discord.Forbidden, discord.HTTPException):
                         pass
                 log.exception("Failed to process recruitment review decision.")
+                if status == "APPROVED" and not auditPosted:
+                    await recruitmentOutputs.sendRecruitmentAuditOutcome(
+                        self.cog.bot,
+                        action=self._auditActionLabel(submission),
+                        authorizedBy=f"<@{interaction.user.id}>",
+                        requestedBy=f"<@{int((submission or {}).get('submitterId') or 0)}>",
+                        requestMessageUrl=str(getattr(interaction.message, "jump_url", "") or ""),
+                        sheetResults=[],
+                        error=f"{exc.__class__.__name__}: {exc}",
+                    )
                 await _safeInteractionReply(
                     interaction,
                     f"Could not process this action: {exc}",

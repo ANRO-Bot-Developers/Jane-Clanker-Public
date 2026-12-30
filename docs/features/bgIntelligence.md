@@ -17,6 +17,20 @@ This is Jane's standalone background-check report command.
 
 The command is staff-only. Jane allows BG-certified reviewers and server managers/admins to use it.
 
+- `/tase-check`
+  Quick Discord-only safety lookup. Takes a Discord mention or user ID and posts two public embeds: the user's TASE guild records and their Rotector (Discord) status.
+
+  Only members holding a role in `taseCheckRoleIds` can run it. There is no administrator bypass.
+
+  It reuses the same TASE and Rotector lookups as `/bg-intel`, follows the same Rotector rules below (sanitized server names, never "safe", failed lookups shown as unknown), and stores nothing.
+
+- `/bc`
+  Badge tracker. Takes a Discord member/ID or a Roblox username and posts a public embed with total badges and a cumulative badge-award graph (one dot per badge, so quiet periods show as gaps).
+
+  Buttons (BG reviewers only, replies are ephemeral): **Stats** shows per-year counts with YoY change, peak year/month/day, and first/latest badge; **Oldest** / **Newest** open a paginated badge list with a flip-order button.
+
+  Same audience as `/bg-intel`. Uses the same badge history fetch and cache (`features/staff/badgeTracker/`), and stores nothing.
+
 The public output posts in the channel where the command was used as Jane. Expand controls are locked to the reviewer who ran the scan, and they update the current message to show one public-safe expanded section at a time.
 
 For Discord targets, Jane checks the main server from `config.serverId` first. If the user is present there, Jane uses that guild for the RoVer lookup, then continues the scan in the channel where `/bg-intel` was run.
@@ -255,6 +269,7 @@ The main toggles live in `config.py`:
 - `bgIntelligenceTaseApiBaseUrl`
 - `bgIntelligenceTaseApiToken`
 - `bgIntelligenceTaseTimeoutSec`
+- `taseCheckRoleIds`
 - `bgIntelligenceMocoEnabled`
 - `bgIntelligenceMocoApiBaseUrl`
 - `bgIntelligenceMocoApiKey`

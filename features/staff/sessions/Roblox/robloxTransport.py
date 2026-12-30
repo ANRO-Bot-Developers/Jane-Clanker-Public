@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import socket
+import ssl
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -60,7 +62,14 @@ async def getHttpSession() -> aiohttp.ClientSession:
     if _httpSession is None or _httpSession.closed:
         timeoutSec = int(getattr(config, "robloxHttpTimeoutSec", 10) or 10)
         timeout = aiohttp.ClientTimeout(total=max(3, timeoutSec))
-        _httpSession = aiohttp.ClientSession(timeout=timeout)
+        # IPv4 only: the host has no IPv6 route.
+        # TLS 1.2 max: on the production host, aiohttp's TLS 1.3 requests to Roblox
+        # complete the handshake but never get a response (curl, urllib and raw
+        # asyncio TLS 1.3 all work). Capping at 1.2 fixes it.
+        sslContext = ssl.create_default_context()
+        sslContext.maximum_version = ssl.TLSVersion.TLSv1_2
+        connector = aiohttp.TCPConnector(family=socket.AF_INET, ssl=sslContext)
+        _httpSession = aiohttp.ClientSession(timeout=timeout, connector=connector)
     return _httpSession
 
 

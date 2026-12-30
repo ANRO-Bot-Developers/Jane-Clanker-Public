@@ -109,9 +109,6 @@ class KillOutcomeTests(unittest.TestCase):
 
 
 class SkinOutcomeTests(unittest.TestCase):
-    def setUp(self) -> None:
-        sillyCommands._skinCommandNextAllowedAtByUser.clear()
-
     def test_permission_denied(self) -> None:
         outcome = sillyCommands.buildSkinOutcome(_member(1), _member(2), hasSkinPermission=lambda _m: False)
         self.assertEqual(outcome.text, "You do not have permission to skin users.")
@@ -147,14 +144,13 @@ class SkinOutcomeTests(unittest.TestCase):
         self.assertIn("myself", sillyCommands.buildSkinOutcome(actor, _member(sillyCommands._janeUserId), hasSkinPermission=allow).text)
         self.assertIn("mom", sillyCommands.buildSkinOutcome(actor, _member(sillyCommands._momUserId), hasSkinPermission=allow).text)
 
-    def test_cooldown_blocks_second_use_for_non_admin(self) -> None:
+    def test_no_cooldown_for_repeated_use(self) -> None:
         actor, target = _member(1, "Actor"), _member(2, "Target")
         allow = lambda _m: True
         first = sillyCommands.buildSkinOutcome(actor, target, hasSkinPermission=allow)
         second = sillyCommands.buildSkinOutcome(actor, target, hasSkinPermission=allow)
         self.assertIsNotNone(first.embed)
-        self.assertIn("cooldown", second.text)
-        self.assertTrue(second.ephemeral)
+        self.assertIsNotNone(second.embed)
 
     def test_missing_target_gives_usage(self) -> None:
         outcome = sillyCommands.buildSkinOutcome(_member(1, admin=True), None, hasSkinPermission=lambda _m: True)
@@ -212,6 +208,91 @@ class MentionHandlerTests(unittest.IsolatedAsyncioTestCase):
         sendText.assert_awaited_once_with(message.channel, "You do not have permission to skin users.")
 
 
+class MassTargetTests(unittest.IsolatedAsyncioTestCase):
+    def _role(self, count: int, *, default: bool = False):
+        members = [_member(100 + i, f"M{i}") for i in range(count)]
+        return SimpleNamespace(
+            id=77, name="Victims", mention="<@&77>", members=members, is_default=lambda: default
+        )
+
+    def test_mass_requires_hr_or_dev(self) -> None:
+        with patch.object(sillyCommands, "hasMassTargetPermission", return_value=False):
+            kill = sillyCommands.buildMassKillOutcome(_member(1), self._role(3))
+            skin = sillyCommands.buildMassSkinOutcome(_member(1), self._role(3))
+        self.assertIsNone(kill.embed)
+        self.assertIsNone(skin.embed)
+        self.assertIn("HRs and bot developers", kill.text)
+
+    def test_head_developer_has_mass_permission(self) -> None:
+        with (
+            patch.object(sillyCommands.runtimePermissions, "hasApprovedAdminOverride", return_value=False),
+            patch.object(sillyCommands.config, "headDeveloperUserIds", [1], create=True),
+        ):
+            self.assertTrue(sillyCommands.hasMassTargetPermission(_member(1)))
+            self.assertFalse(sillyCommands.hasMassTargetPermission(_member(2)))
+
+    def test_hr_role_has_mass_permission(self) -> None:
+        hr = SimpleNamespace(id=555)
+        with (
+            patch.object(sillyCommands.runtimePermissions, "hasApprovedAdminOverride", return_value=False),
+            patch.object(sillyCommands.config, "headDeveloperUserIds", [], create=True),
+            patch.object(sillyCommands.config, "highRankRoleId", 555, create=True),
+        ):
+            self.assertTrue(sillyCommands.hasMassTargetPermission(_member(3, roles=[hr])))
+            self.assertFalse(sillyCommands.hasMassTargetPermission(_member(3)))
+
+    def test_list_is_capped_at_50_with_more_suffix(self) -> None:
+        with patch.object(sillyCommands, "hasMassTargetPermission", return_value=True):
+            outcome = sillyCommands.buildMassKillOutcome(_member(1), self._role(73))
+        description = outcome.embed.description
+        self.assertEqual(description.count("<@1") - description.count("<@1>"), 50)
+        self.assertIn("+23 more", description)
+        self.assertIn("(73)", description)
+
+    def test_small_role_has_no_more_suffix(self) -> None:
+        with patch.object(sillyCommands, "hasMassTargetPermission", return_value=True):
+            outcome = sillyCommands.buildMassSkinOutcome(_member(1), self._role(5))
+        self.assertNotIn("more", outcome.embed.description)
+        self.assertEqual(outcome.embed.description.count("<@10"), 5)
+
+    def test_protected_user_is_never_targeted(self) -> None:
+        protected = _member(277953377449541634, "Protected")
+        with patch.object(sillyCommands.runtimePermissions, "hasMiddleHighRankRole", return_value=True):
+            kill = sillyCommands.buildKillOutcome(_member(1), protected)
+        skin = sillyCommands.buildSkinOutcome(_member(1), protected, hasSkinPermission=lambda _m: True)
+        self.assertIsNone(kill.embed)
+        self.assertIsNone(skin.embed)
+        role = self._role(2)
+        role.members.append(protected)
+        with patch.object(sillyCommands, "hasMassTargetPermission", return_value=True):
+            mass = sillyCommands.buildMassKillOutcome(_member(1), role)
+        self.assertNotIn("277953377449541634", mass.embed.description)
+        self.assertIn("(2)", mass.embed.description)
+
+    def test_refuses_everyone_role(self) -> None:
+        with patch.object(sillyCommands, "hasMassTargetPermission", return_value=True):
+            outcome = sillyCommands.buildMassKillOutcome(_member(1), self._role(5, default=True))
+        self.assertIsNone(outcome.embed)
+
+    async def test_role_mention_routes_to_mass_kill(self) -> None:
+        role = self._role(2)
+        message = SimpleNamespace(
+            author=_member(1), guild=SimpleNamespace(get_role=lambda rid: role if rid == 77 else None),
+            channel=SimpleNamespace(), mentions=[], role_mentions=[role], reference=None,
+        )
+        botClient = SimpleNamespace(user=SimpleNamespace(id=JANE_ID))
+        with (
+            patch.object(sillyCommands, "_isGuildMember", return_value=True),
+            patch.object(sillyCommands, "hasMassTargetPermission", return_value=True),
+            patch.object(sillyCommands, "resolveTextTarget", AsyncMock()) as resolveTarget,
+            patch.object(sillyCommands, "sendKillEmbed", AsyncMock(return_value=True)) as sendEmbed,
+        ):
+            await sillyCommands.handleKillMention(message, botClient, "<@&77>")
+        resolveTarget.assert_not_awaited()
+        sendEmbed.assert_awaited_once()
+        self.assertIn("Mass Execution", sendEmbed.await_args.args[2].title)
+
+
 class SillyMentionGateTests(unittest.IsolatedAsyncioTestCase):
     def _message(self, content: str, *, authorId: int, mentionsJane: bool):
         jane = SimpleNamespace(id=JANE_ID)
@@ -255,6 +336,20 @@ class SillyMentionGateTests(unittest.IsolatedAsyncioTestCase):
         ignored.assert_not_awaited()
         replied = await self._run(self._message(f"<@{JANE_ID}> i'm not a furry", authorId=furry, mentionsJane=True))
         replied.assert_awaited_once()
+
+    async def test_paws_at_you_sends_gif_only_for_allowed_user(self) -> None:
+        self.assertTrue(sillyCommands._pawsAtYouGifPath.is_file())
+        allowed = next(iter(sillyCommands._pawsAtYouUserIds))
+        with patch.object(sillyCommands.interactionRuntime, "safeChannelSend", AsyncMock()) as send:
+            await sillyCommands.maybeHandleSillyMentions(
+                self._message(f"<@{JANE_ID}> paws at you", authorId=allowed, mentionsJane=True),
+                SimpleNamespace(user=SimpleNamespace(id=JANE_ID)),
+            )
+            send.assert_awaited_once()
+            self.assertEqual(send.await_args.kwargs["file"].filename, "pawsAtYou.gif")
+            send.reset_mock()
+            await self._run(self._message(f"<@{JANE_ID}> paws at you", authorId=7, mentionsJane=True))
+            send.assert_not_awaited()
 
     def test_removed_handlers_are_gone(self) -> None:
         for name in ("maybeHandleSixtySevenSpam", "handleCasinoToggleCommand", "handleKillCommand", "handleSkinCommand"):

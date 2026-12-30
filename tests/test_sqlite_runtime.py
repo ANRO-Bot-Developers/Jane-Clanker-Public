@@ -16,6 +16,8 @@ from db import sqlite as sqliteDb
 _EXPECTED_FRESH_SCHEMA_FINGERPRINTS = {
     30: "79c76e724a06b883f1a55b9eed6cdfabfbc6767ffe37259c829e3e1b7763fa51",
     32: "2f066acdf1bacb3e02639c75e625eb05b42b6fb4394cc1a54f422bf75d067742",
+    33: "d3c24e9fb83adf93054731150d89cfa75497eb1d4a73eb8935abc2f663b3e872",
+    34: "3912b308735736b6f737f1b3150391d7a6ee69f4bb61cd3edbacf863c503143d",
 }
 
 

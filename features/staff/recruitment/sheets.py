@@ -1,5 +1,6 @@
 ﻿from typing import Any, Optional, Dict
 
+import logging
 import time
 import config
 from features.staff.recruitment import sheetRules
@@ -7,6 +8,7 @@ from features.staff.orbat.a1 import cellRange, columnIndex, indexToColumn
 from features.staff.orbat.engineFacade import createEngineServiceFacade
 from features.staff.orbat.multiEngine import getMultiOrbatEngine
 
+log = logging.getLogger(__name__)
 
 _recruitmentSheetKey = "recruitment"
 _engine = getMultiOrbatEngine()
@@ -1719,32 +1721,88 @@ def _buildApprovedLogBatchData(
     batchData: list[dict] = []
     touchedRows: list[int] = []
     for row in rows:
-        current = currentByRow.get(row, {})
         entry = updatesByRow[row]
-        currentRank = str(current.get("rsRank", "")).strip()
-        isRmPlus = _isManagerRank(currentRank) or _isHighCommandRank(currentRank)
-        pointsDeltaValue = max(0, int(entry.get("pointsDelta", 0)))
-        monthly = _toInt(current.get("monthly", "")) + pointsDeltaValue
-        allTimeWriteValue = _buildAllTimeWriteValue(
+        values = _approvedLogRowValues(currentByRow.get(row, {}), entry)
+
+        batchData.append({"range": _range(header["robloxUsername"], row), "values": [[entry["robloxUsername"]]]})
+        batchData.append({"range": _range(header["monthly"], row), "values": [[values["monthlyAfter"]]]})
+        if values["allTimeWriteValue"] is not None:
+            batchData.append({"range": _range(header["allTime"], row), "values": [[values["allTimeWriteValue"]]]})
+        batchData.append({"range": _range(header["patrols"], row), "values": [[values["patrolsAfter"]]]})
+        batchData.append({"range": _range(header["quota"], row), "values": [[values["quotaStatus"]]]})
+        touchedRows.append(row)
+    return batchData, touchedRows
+
+
+def _approvedLogRowValues(
+    current: dict[str, str],
+    entry: dict[str, int | str],
+) -> dict[str, Any]:
+    currentRank = str(current.get("rsRank", "")).strip()
+    isRmPlus = _isManagerRank(currentRank) or _isHighCommandRank(currentRank)
+    pointsDeltaValue = max(0, int(entry.get("pointsDelta", 0)))
+    monthlyBefore = _toInt(current.get("monthly", ""))
+    monthlyAfter = monthlyBefore + pointsDeltaValue
+    patrolDeltaValue = max(0, int(entry.get("patrolDelta", 0)))
+    hostedDeltaValue = max(0, int(entry.get("hostedPatrolDelta", 0)))
+    patrolsBefore = _toInt(current.get("patrols", ""))
+    patrolsAfter = patrolsBefore + (hostedDeltaValue if isRmPlus else patrolDeltaValue)
+    return {
+        "monthlyBefore": monthlyBefore,
+        "monthlyAfter": monthlyAfter,
+        "allTimeWriteValue": _buildAllTimeWriteValue(
             current.get("allTime", ""),
             current.get("allTimeFormula", ""),
             pointsDeltaValue,
-        )
-        patrolDeltaValue = max(0, int(entry.get("patrolDelta", 0)))
-        hostedDeltaValue = max(0, int(entry.get("hostedPatrolDelta", 0)))
-        effectivePatrolDelta = hostedDeltaValue if isRmPlus else patrolDeltaValue
-        patrols = _toInt(current.get("patrols", "")) + effectivePatrolDelta
-        currentQuotaStatus = str(current.get("quota", "")).strip()
-        quotaStatus = _computeQuotaStatus(currentRank, monthly, patrols, currentQuotaStatus)
+        ),
+        "patrolsBefore": patrolsBefore,
+        "patrolsAfter": patrolsAfter,
+        "quotaStatus": _computeQuotaStatus(
+            currentRank,
+            monthlyAfter,
+            patrolsAfter,
+            str(current.get("quota", "")).strip(),
+        ),
+    }
 
-        batchData.append({"range": _range(header["robloxUsername"], row), "values": [[entry["robloxUsername"]]]})
-        batchData.append({"range": _range(header["monthly"], row), "values": [[monthly]]})
-        if allTimeWriteValue is not None:
-            batchData.append({"range": _range(header["allTime"], row), "values": [[allTimeWriteValue]]})
-        batchData.append({"range": _range(header["patrols"], row), "values": [[patrols]]})
-        batchData.append({"range": _range(header["quota"], row), "values": [[quotaStatus]]})
-        touchedRows.append(row)
-    return batchData, touchedRows
+
+def _buildApprovedLogMemberOutcomes(
+    aggregate: dict[str, dict[str, int | str]],
+    updatesByRow: dict[int, dict[str, int | str]],
+    currentByRow: dict[int, dict[str, str]],
+    *,
+    insertedKeys: set[str],
+) -> list[dict[str, Any]]:
+    # One entry per requested member, so callers can audit who was written
+    # where and who was dropped.
+    outcomes: list[dict[str, Any]] = []
+    placedKeys: set[str] = set()
+    for row in sorted(updatesByRow.keys()):
+        entry = updatesByRow[row]
+        key = _usernameLookupKey(entry.get("robloxUsername"))
+        placedKeys.add(key)
+        values = _approvedLogRowValues(currentByRow.get(row, {}), entry)
+        outcomes.append(
+            {
+                "robloxUsername": str(entry.get("robloxUsername") or ""),
+                "status": "inserted" if key in insertedKeys else "updated",
+                "row": int(row),
+                "monthlyBefore": values["monthlyBefore"],
+                "monthlyAfter": values["monthlyAfter"],
+                "patrolsBefore": values["patrolsBefore"],
+                "patrolsAfter": values["patrolsAfter"],
+            }
+        )
+    for key, entry in aggregate.items():
+        if key in placedKeys:
+            continue
+        outcomes.append(
+            {
+                "robloxUsername": str(entry.get("robloxUsername") or key),
+                "status": "not-found",
+            }
+        )
+    return outcomes
 
 
 def applyApprovedLogsBatch(
@@ -1764,9 +1822,15 @@ def applyApprovedLogsBatch(
     header = _loadHeaderMap(service)
 
     rowByUsername = _loadWritableMemberRowsByUsername(service, sheetId, header)
+    insertedKeys = {key for key in aggregate if not rowByUsername.get(key)}
     updatesByRow = _resolveApprovedLogRows(service, header, aggregate, rowByUsername)
     if not updatesByRow:
-        return {"updatedUsers": 0, "updatedRows": 0, "organized": 0}
+        return {
+            "updatedUsers": 0,
+            "updatedRows": 0,
+            "organized": 0,
+            "members": _buildApprovedLogMemberOutcomes(aggregate, {}, {}, insertedKeys=insertedKeys),
+        }
 
     rows = sorted(updatesByRow.keys())
     currentByRow = _loadApprovedLogCurrentRows(service, sheetId, header, rows)
@@ -1777,33 +1841,46 @@ def applyApprovedLogsBatch(
         body={"valueInputOption": "USER_ENTERED", "data": batchData},
     ).execute()
 
-    startRow = min(touchedRows)
-    endRow = max(touchedRows)
-    zeroFillStartCol, zeroFillEndCol = _zeroFillColumnRange(header)
-    touchedRowMask = _rowSelectionMask(startRow, endRow, touchedRows)
-    _fillEmptyCellsWithZero(
-        service,
-        startRow,
-        endRow,
-        zeroFillStartCol,
-        zeroFillEndCol,
-        rowUsernames=touchedRowMask,
-    )
-    _applyRecruitmentRowsFormattingForRowSet(
-        service,
-        touchedRows,
-        sheetId=sheetTabId,
-    )
-
-    organized = 0
-    if organizeAfter:
-        _ensureSectionSpacerRows(service, header["robloxUsername"])
-        organized = _organizeMembersSectionRows(service, header)
-    return {
+    result: dict[str, Any] = {
         "updatedUsers": len(updatesByRow),
         "updatedRows": len(touchedRows),
-        "organized": organized,
+        "organized": 0,
+        "members": _buildApprovedLogMemberOutcomes(
+            aggregate,
+            updatesByRow,
+            currentByRow,
+            insertedKeys=insertedKeys,
+        ),
     }
+
+    # The values are already written at this point; a cleanup failure must not
+    # make the whole write look like it never happened.
+    try:
+        startRow = min(touchedRows)
+        endRow = max(touchedRows)
+        zeroFillStartCol, zeroFillEndCol = _zeroFillColumnRange(header)
+        touchedRowMask = _rowSelectionMask(startRow, endRow, touchedRows)
+        _fillEmptyCellsWithZero(
+            service,
+            startRow,
+            endRow,
+            zeroFillStartCol,
+            zeroFillEndCol,
+            rowUsernames=touchedRowMask,
+        )
+        _applyRecruitmentRowsFormattingForRowSet(
+            service,
+            touchedRows,
+            sheetId=sheetTabId,
+        )
+
+        if organizeAfter:
+            _ensureSectionSpacerRows(service, header["robloxUsername"])
+            result["organized"] = _organizeMembersSectionRows(service, header)
+    except Exception as exc:
+        log.exception("Recruitment sheet cleanup failed after approved-log values were written.")
+        result["cleanupError"] = f"{exc.__class__.__name__}: {exc}"
+    return result
 
 
 def resetMonthlyPoints() -> dict:

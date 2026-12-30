@@ -3,15 +3,20 @@ from __future__ import annotations
 from .core import *
 from .staff import *
 from .operations import *
-from .env import _envFlag, _envInt, _envText
+from .env import _envText
 
 # == Recruitment / ANRORS ==
 recruitmentChannelId = 0
 recruitmentTimeLogReviewChannelId = 0
 recruitmentPatrolReviewChannelId = 0
 recruitmentPatrolEvidenceChannelId = 0
+# Recruitment ORBAT edit outcomes, including failed and partial edits.
+recruitmentAuditChannelId = 0
 recruitmentCommandGuildIds = []
 recruitmentSourceGuildId = serverId
+# Extra guilds tried for RoVer and nickname lookups after the source guild,
+# since recruiters are not always verified in the main server.
+recruitmentRoverGuildIds = []
 
 # Optional: roles allowed to host /recruitment-patrol.
 # If empty, this falls back to recruiterRoleId permission.
@@ -142,16 +147,8 @@ hallAllowedCategoryIds = []
 
 
 # == Cohost ==
+# Roles that count as event cohosts (used by /skin and the @Jane skin text command).
 cohostAllowedRoleIds = []
-cohostSupervisorRoleId = 0
-cohostSupervisorRoleName = "supervisor eligible"
-cohostSroRoleId = 0
-cohostStaRoleId = 0
-cohostSlotsSolo = 2
-cohostSlotsEmergency = 2
-cohostSlotsTurbine = 2
-cohostSlotsGrid = 4
-cohostSlotsShift = 2
 
 
 # == Voice Chat ==
@@ -170,60 +167,30 @@ _canCreateVoiceChatBasic = [
 ]
 
 voiceChannelCreationCategory = 1481169790990029002
-voiceChatRebalanceMaxPositionEdits = 4
-voiceChatRebalanceEditDelaySec = 1.25
 permanentVoiceChatChannelIds = []
 
 
-# == Roblox / Identity ==
+# == Roblox ==
 robloxGroupId = 0
 robloxGroupUrl = "https://www.roblox.com/communities/36000077/ANRO-Advanced-Noobic-Reactor-Operations#!/about"
 
-# Jane Identity links Discord users to Roblox accounts through a Discord-started
-# Roblox OAuth flow. The web server only handles the OAuth callback.
-janeIdentityEnabled = True
-janeIdentityWebEnabled = _envFlag("JANE_IDENTITY_WEB_ENABLED", False)
-janeIdentityWebHost = _envText("JANE_IDENTITY_WEB_HOST", "127.0.0.1")
-janeIdentityWebPort = _envInt("JANE_IDENTITY_WEB_PORT", 8791)
-janeIdentityPublicBaseUrl = _envText("JANE_IDENTITY_PUBLIC_BASE_URL")
-janeIdentityRedirectPath = "/identity/roblox/callback"
-janeIdentityRedirectUri = _envText("JANE_IDENTITY_REDIRECT_URI")
-janeIdentityApiToken = _envText("JANE_IDENTITY_API_TOKEN")
-janeIdentityLinkTtlSec = 600
-janeIdentityRelayEnabled = _envFlag("JANE_IDENTITY_RELAY_ENABLED", False)
-janeIdentityRelayApiBaseUrl = _envText("JANE_IDENTITY_RELAY_API_BASE_URL")
-janeIdentityRelayApiToken = _envText("JANE_IDENTITY_RELAY_API_TOKEN")
-janeIdentityRelayPollIntervalSec = 5
-janeIdentityRelayBatchSize = 10
-janeIdentityPreferInternalLinks = True
-janeIdentityUpdateNickname = True
-janeIdentityVerifiedRoleIds = []
-janeIdentityUnverifiedRoleIds = []
-janeIdentityGroupRoleRules = []
-janeIdentityAutoApplyOnJoin = True
-janeIdentityBulkUpdateFetchMembers = True
-janeIdentityBulkUpdateMaxMembers = 5000
-janeIdentityBulkUpdateDelaySec = 0.20
-janeIdentityScheduledRefreshEnabled = True
-janeIdentityScheduledRefreshShardCount = 7
-janeIdentityScheduledRefreshHourCentral = 0
-janeIdentityScheduledRefreshMinuteCentral = 0
-janeIdentityScheduledRefreshFetchMembers = False
-janeIdentityScheduledRefreshMaxMembers = 5000
-janeIdentityScheduledRefreshDelaySec = 0.50
-janeIdentityScheduledRefreshPauseWhenBusy = True
-janeIdentityScheduledRefreshBusyPollSec = 30
-robloxOAuthClientId = _envText("ROBLOX_OAUTH_CLIENT_ID")
-robloxOAuthClientSecret = _envText("ROBLOX_OAUTH_CLIENT_SECRET")
 
-# RoVer lookup (Discord -> Roblox). Uses the official RoVer API.
-roverApiBaseUrl = "https://registry.rover.link/api/guilds/{guildId}/discord-to-roblox/{discordId}"
+# Discord -> Roblox lookup. Defaults to the official RoVer API. Set ROVER_API_BASE_URL to
+# Jay Clanker's RoVer-compatible endpoint (and ROVER_API_KEY to a Jay API key) to use Jay instead:
+#   ROVER_API_BASE_URL=http://127.0.0.1:3030/api/guilds/{guildId}/discord-to-roblox/{discordId}
+roverApiBaseUrl = _envText(
+    "ROVER_API_BASE_URL",
+    "https://registry.rover.link/api/guilds/{guildId}/discord-to-roblox/{discordId}",
+)
 roverApiKeyHeader = "Authorization"
 roverApiKeyUseBearer = True
 roverVerifyUrl = "https://rover.link/verify"
 roverCacheTtlSec = 120
 roverCacheMaxEntries = 2000
 roverIdentityDbTimeoutSec = 1.5
+# Use links already stored in roblox_identity_links before calling the lookup API.
+# Only RoVer/Jay lookups are stored there, so this is a cache of their answers.
+roverPreferStoredLinks = True
 robloxHttpTimeoutSec = 10
 robloxGroupRolesCacheTtlSec = 3600
 recruitmentRoverLookupConcurrency = 8
@@ -269,7 +236,6 @@ gamblingPointsToDollarRate = 5  # 1 point => 5 anrobucks
 
 # == Hidden / Misc ==
 skinAllowedUserIds = []
-skinCooldownBypassRoleIds = []
 
 
 # == Organization Profiles ==
@@ -365,3 +331,9 @@ minecraftRCONTimeoutSeconds = 5
 minecraftServerMaxPlayersFallback = 60
 minecraftAllowedRoleIds = []
 minecraftCheckCooldownSeconds = 30
+minecraftBulkRoleIds = []
+minecraftWelcomeChannelId = 0
+minecraftWelcomeMessage = (
+    "Welcome! Please read <#1558020948794413117> and fill out the form. "
+    "Ask our helpers if you run into any issues."
+)

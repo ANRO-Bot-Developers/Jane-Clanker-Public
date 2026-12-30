@@ -33,26 +33,48 @@ class SillyCommandsCog(commands.Cog):
 
     @app_commands.command(name="kill", description="Schedule a fake reactor-themed execution message.")
     @app_commands.guild_only()
-    @app_commands.describe(member="Who is being executed.")
-    async def kill(self, interaction: discord.Interaction, member: discord.Member) -> None:
+    @app_commands.describe(
+        member="Who is being executed.",
+        role="Execute everyone in this role (HRs and bot developers only).",
+    )
+    async def kill(
+        self,
+        interaction: discord.Interaction,
+        member: discord.Member | None = None,
+        role: discord.Role | None = None,
+    ) -> None:
         if not isinstance(interaction.user, discord.Member):
             await interaction.response.send_message("This command only works in a server.", ephemeral=True)
             return
-        outcome = sillyCommands.buildKillOutcome(interaction.user, member)
+        if role is not None:
+            outcome = sillyCommands.buildMassKillOutcome(interaction.user, role)
+        else:
+            outcome = sillyCommands.buildKillOutcome(interaction.user, member)
         await _deliver(interaction, outcome, sillyCommands.sendKillEmbed)
 
     @app_commands.command(name="skin", description="Post the skin joke message about a member.")
     @app_commands.guild_only()
-    @app_commands.describe(member="Who is being skinned.")
-    async def skin(self, interaction: discord.Interaction, member: discord.Member) -> None:
+    @app_commands.describe(
+        member="Who is being skinned.",
+        role="Skin everyone in this role (HRs and bot developers only).",
+    )
+    async def skin(
+        self,
+        interaction: discord.Interaction,
+        member: discord.Member | None = None,
+        role: discord.Role | None = None,
+    ) -> None:
         if not isinstance(interaction.user, discord.Member):
             await interaction.response.send_message("This command only works in a server.", ephemeral=True)
             return
-        outcome = sillyCommands.buildSkinOutcome(
-            interaction.user,
-            member,
-            hasSkinPermission=runtimePermissions.hasCohostPermission,
-        )
+        if role is not None:
+            outcome = sillyCommands.buildMassSkinOutcome(interaction.user, role)
+        else:
+            outcome = sillyCommands.buildSkinOutcome(
+                interaction.user,
+                member,
+                hasSkinPermission=runtimePermissions.hasCohostPermission,
+            )
         await _deliver(interaction, outcome, sillyCommands.sendSkinEmbed)
 
 

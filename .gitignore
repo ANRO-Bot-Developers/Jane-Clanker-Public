@@ -76,10 +76,6 @@ client_secret_*.json
 google-oauth-token*.json
 oauth-token*.json
 
-# === Website Relay Local State ===
-web/jane-identity-relay/config.php
-web/jane-identity-relay/identity-relay-data/*.jsonl
-
 # === Large Local Artifacts ===
 *.mp4
 *.mov

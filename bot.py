@@ -73,7 +73,6 @@ from runtime import (
     gamblingApi as runtimeGamblingApi,
     helpCommands as runtimeHelpCommands,
     interaction as interactionRuntime,
-    janeIdentityWeb as runtimeJaneIdentityWeb,
     maintenance as runtimeMaintenance,
     messageRouting as runtimeMessageRouting,
     metricsExport as runtimeMetricsExport,
@@ -206,7 +205,6 @@ _errorCoordinator = runtimeErrors.ErrorCoordinator(
 )
 _metricsExporter: runtimeMetricsExport.MetricsExporter | None = None
 _gamblingApiServer: runtimeGamblingApi.GamblingApiServer | None = None
-_janeIdentityWebServer: runtimeJaneIdentityWeb.JaneIdentityWebServer | None = None
 _botProfileBioStarted = False
 
 
@@ -233,10 +231,6 @@ _metricsExporter = runtimeMetricsExport.MetricsExporter(
 _gamblingApiServer = runtimeGamblingApi.GamblingApiServer(
     configModule=config,
     metricsProvider=_metricsExporter.snapshot,
-)
-_janeIdentityWebServer = runtimeJaneIdentityWeb.JaneIdentityWebServer(
-    configModule=config,
-    botClient=botClient,
 )
 
 
@@ -541,7 +535,6 @@ async def setup_hook() -> None:
         "auditStream": _auditStream,
         "metricsExporter": _metricsExporter,
         "webhookHealthWatcher": _webhookHealthWatcher,
-        "janeIdentityWebServer": _janeIdentityWebServer,
         "gitUpdateCoordinator": _gitUpdateCoordinator,
         "generalErrorLogPath": runtimeErrorLogging.currentProcessLogSummary(configModule=config),
     }
@@ -549,7 +542,6 @@ async def setup_hook() -> None:
     loadedCommandPauses = await _commandPauseController.loadAll()
     logging.info("Command pause rows loaded: %d", loadedCommandPauses)
     await _gamblingApiServer.start()
-    await _janeIdentityWebServer.start()
     if _gitUpdateCoordinator is not None:
         _gitUpdateCoordinator.start()
 
@@ -722,7 +714,6 @@ async def _runRuntimeCleanupServices() -> None:
     await _runCleanupStep("webhook health watcher", _webhookHealthWatcher.stop)
     await _runCleanupStep("retry queue", _retryQueue.stop)
     await _runCleanupStep("feature flag refreshes", _featureFlags.stop)
-    await _runCleanupStep("Jane Identity web callback", _janeIdentityWebServer.stop)
     await _runCleanupStep("gambling API", _gamblingApiServer.stop)
     if _humanMessageRouter is not None:
         await _runCleanupStep("human message routing tasks", _humanMessageRouter.stop)
